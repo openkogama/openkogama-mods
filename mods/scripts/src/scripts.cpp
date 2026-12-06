@@ -5,6 +5,7 @@
 #include "tools.h"
 #include "game.h"
 #include "images.h"
+#include "overhead.h"
 #include "remote.h"
 #include "render.h"
 #include "runtime.h"
@@ -67,8 +68,10 @@ namespace {
             runtime::Emit("world");
             runtime::Keep("world");
         }
-        for (const remote::Message& message : remote::Take())
-            runtime::Emit("message", {runtime::Arg::Of(message.name), runtime::Arg::Of(message.data)});
+        for (const remote::Message& message : remote::Take()) {
+            if (message.name == overhead::Channel) overhead::Set(message.data);
+            else runtime::Emit("message", {runtime::Arg::Of(message.name), runtime::Arg::Of(message.data)});
+        }
         runtime::Tick(dt);
         api::Maintain(dt);
         tools::Apply();
@@ -83,11 +86,13 @@ namespace {
         if (!started) return;
         api::HoldCursor();
         tools::Apply();
+        overhead::Apply();
     }
 
     void OnLoading(ok_call*, void*) {
         reloading = true;
         api::Unblock();
+        overhead::Clear();
     }
 
     void OnWorld(ok_call*, void*) {
@@ -114,6 +119,7 @@ namespace {
     int Start(const OkMod* api) {
         host = api;
         game::Attach(api);
+        overhead::Attach(api);
         build::Attach(api);
         tools::Attach(api);
         editor::Attach(api);

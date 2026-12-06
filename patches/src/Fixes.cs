@@ -9,10 +9,12 @@ public static class Fixes
     public const string Tcp = "tcp";
     public const string Teleport = "teleport";
     public const string Camera = "camera";
+    public const string LowLatency = "low-latency";
+    public const string UseIcon = "use-icon";
     public const string Mods = "mods";
     public const string Shim = "OkModShim.dll";
     const string GameCode = "Assembly-CSharp.dll";
-    public static readonly string[] All = [ColossusLaser, WorldSwitch, Tcp, Teleport, Camera, Mods];
+    public static readonly string[] All = [ColossusLaser, WorldSwitch, Tcp, Teleport, Camera, LowLatency, UseIcon, Mods];
 
     public static List<string> Apply(string input, string output, IReadOnlyCollection<string> fixes, Action<string> log) =>
         Path.GetFileName(output).Equals("GameAssembly.dll", StringComparison.OrdinalIgnoreCase)
@@ -27,6 +29,8 @@ public static class Fixes
         if (fixes.Contains(Tcp) && TcpFix.Apply(module)) applied.Add(Tcp);
         if (fixes.Contains(Teleport) && TeleportFix.Apply(module)) applied.Add(Teleport);
         if (fixes.Contains(Camera) && CameraFix.Apply(module)) applied.Add(Camera);
+        if (fixes.Contains(LowLatency) && LowLatencyFix.Apply(module)) applied.Add(LowLatency);
+        if (fixes.Contains(UseIcon) && UseIconFix.Apply(module)) applied.Add(UseIcon);
         return applied;
     }
 
@@ -36,6 +40,8 @@ public static class Fixes
         if (fixes.Contains(WorldSwitch) && WorldSwitchFix.Apply(il2cpp)) applied.Add(WorldSwitch);
         if (fixes.Contains(Tcp) && TcpFix.Apply(il2cpp, log)) applied.Add(Tcp);
         if (fixes.Contains(Teleport) && TeleportFix.Apply(il2cpp, log)) applied.Add(Teleport);
+        if (fixes.Contains(LowLatency) && LowLatencyFix.Apply(il2cpp, log)) applied.Add(LowLatency);
+        if (fixes.Contains(UseIcon) && UseIconFix.Apply(il2cpp, log)) applied.Add(UseIcon);
         return applied;
     }
 
@@ -120,7 +126,7 @@ public static class Fixes
 
     static List<string> Native(string input, string output, IReadOnlyCollection<string> fixes, Action<string> log)
     {
-        if (!fixes.Any(fix => fix is WorldSwitch or Tcp or Teleport or Mods) || Metadata(output) is not string metadata) return [];
+        if (!fixes.Any(fix => fix is WorldSwitch or Tcp or Teleport or LowLatency or UseIcon or Mods) || Metadata(output) is not string metadata) return [];
         Il2Cpp il2cpp;
         try
         {

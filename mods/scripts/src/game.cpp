@@ -2,6 +2,7 @@
 #include "okmod.h"
 #include "runtime.h"
 #include <cctype>
+#include <cmath>
 #include <cstdint>
 #include <cstring>
 #include <map>
@@ -99,6 +100,10 @@ namespace game {
             int64_t shown = visible;
             if (((api->invoke(0, "UnityEngine.Cursor", "get_visible", 0, nullptr, "", 'i') & 0xFF) != 0) != visible)
                 api->invoke(0, "UnityEngine.Cursor", "set_visible", 1, &shown, "i", 'v');
+        }
+
+        bool Paused(ok_object ui) {
+            return (api->invoke(ui, "ModeControllerBase", "get_IsInPauseMenu", 0, nullptr, "", 'i') & 0xFF) != 0;
         }
 
         bool InMenu(ok_object ui) {
@@ -280,6 +285,21 @@ namespace game {
         return Position(api->call_static_obj("UnityEngine.Camera", "get_main"), value);
     }
 
+    bool CameraForward(float* value) {
+        if (!api) return false;
+        ok_object transform = Call(Controller("get_MainCameraManager"), "MainCameraManager", "get_ProtectedTransform");
+        ok_object rotation = Call(transform, "ProtectedTransform", "get_rotation");
+        float q[4] = {0, 0, 0, 0};
+        if (rotation && api->unbox(rotation, q, sizeof(q))) {
+            value[0] = 2 * (q[0] * q[2] + q[3] * q[1]);
+            value[1] = 2 * (q[1] * q[2] - q[3] * q[0]);
+            value[2] = 1 - 2 * (q[0] * q[0] + q[1] * q[1]);
+            return true;
+        }
+        ok_object camera = api->call_static_obj("UnityEngine.Camera", "get_main");
+        return Vector(Call(Call(camera, "UnityEngine.Component", "get_transform"), "UnityEngine.Transform", "get_forward"), value);
+    }
+
     std::string GraphicsVersion() {
         if (!api) return {};
         ok_object version = api->call_static_obj("UnityEngine.SystemInfo", "get_graphicsDeviceVersion");
@@ -346,6 +366,48 @@ namespace game {
 
     bool CursorLocked() {
         return api && api->invoke(0, "UnityEngine.Cursor", "get_lockState", 0, nullptr, "", 'i') == LockedCursor;
+    }
+
+    bool LockCursor(bool on) {
+        if (!api) return false;
+        ok_object manager = api->call_static_obj("MVGameControllerDesktop", "get_LockCursorManager");
+        if (!manager) manager = Call(Controller("get_PlayModeUI"), "DesktopPlayModeController", "get_LockCursorManager");
+        if (!manager) return false;
+        int64_t value = on;
+        api->invoke(manager, nullptr, "set_CursorLock", 1, &value, "i", 'v');
+        ok_object ui = Controller("get_PlayModeUI");
+        if (on && ui && api->is_a(ui, "ModeControllerBase") && Paused(ui)) {
+            int64_t paused = 0;
+            api->invoke(ui, "ModeControllerBase", "set_IsInPauseMenu", 1, &paused, "i", 'v');
+        }
+        return true;
+    }
+
+    std::vector<ok_object> PlayButtons() {
+        std::vector<ok_object> buttons;
+        ok_object type = api ? SystemType("LobbyStateButton, Assembly-CSharp") : 0;
+        if (!type) return buttons;
+        int64_t search[] = {(int64_t)type, 0, ByInstance};
+        ok_object found = (ok_object)api->invoke(0, "UnityEngine.Object", "FindObjectsByType", 3, search, "oii", 'o');
+        const ok_object* components = (const ok_object*)api->array_data(found);
+        int count = api->array_length(found);
+        for (int i = 0; components && i < count; i++) buttons.push_back(components[i]);
+        return buttons;
+    }
+
+    bool MenuOpen() {
+        if (!api) return false;
+        if (!PlayButtons().empty()) return true;
+        ok_object ui = Controller("get_PlayModeUI");
+        return ui && api->is_a(ui, "ModeControllerBase") && Paused(ui);
+    }
+
+    bool CloseMenu() {
+        if (!api) return false;
+        std::vector<ok_object> buttons = PlayButtons();
+        for (ok_object button : buttons) api->invoke(button, "LobbyStateButton", "OnPressPlay", 0, nullptr, "", 'v');
+        if (!buttons.empty()) return true;
+        return LockCursor(true);
     }
 
     void FreeCursor() {
@@ -499,6 +561,28 @@ namespace game {
         ok_vec3 position{value[0], value[1], value[2]};
         int64_t argument = (int64_t)(uintptr_t)&position;
         api->invoke(avatar, "MVWorldObjectClient", "set_Position", 1, &argument, "p", 'v');
+        return true;
+    }
+
+    bool PlacePlayer(const float* value, float yaw) {
+        if (!api) return false;
+        ok_object manager = Controller("get_WOCM");
+        ok_object player = LocalPlayer();
+        int64_t id = player ? api->invoke(player, "MVPlayer", "get_WoId", 0, nullptr, "", 'i') : 0;
+        ok_object body = manager && id > 0 ? (ok_object)api->invoke(manager, "MVWorldObjectClientManager", "GetWorldObjectClient", 1, &id, "i", 'o') : 0;
+        if (!body) return false;
+        ok_vec3 position{value[0], value[1], value[2]};
+        float half = yaw * 3.14159265f / 360;
+        ok_quat turn{0, std::sin(half), 0, std::cos(half)};
+        int64_t arguments[] = {Pointer(&position), Pointer(&turn)};
+        if (api->is_a(body, "MVAvatarLocal")) {
+            api->invoke(body, "MVAvatarLocal", "SetTransform", 2, arguments, "pp", 'v');
+            ok_object camera = Call(Controller("get_MainCameraManager"), "MainCameraManager", "get_CurrentCamera");
+            if (camera) api->invoke(camera, "MVCameraBase", "Reset", 0, nullptr, "", 'v');
+            return true;
+        }
+        api->invoke(body, "MVWorldObjectClient", "set_WorldPosition", 1, &arguments[0], "p", 'v');
+        api->invoke(body, "MVWorldObjectClient", "set_WorldRotation", 1, &arguments[1], "p", 'v');
         return true;
     }
 

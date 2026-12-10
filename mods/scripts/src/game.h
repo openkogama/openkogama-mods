@@ -12,6 +12,7 @@ namespace game {
     bool PlayerHealth(float& health, float& most);
     std::string PlayerName();
     bool CameraPosition(float* value);
+    bool CameraForward(float* value);
     std::string GraphicsVersion();
     bool NativeTexture(bool (*use)(void* native));
 
@@ -38,11 +39,15 @@ namespace game {
     bool Texts(const std::string& element, std::vector<std::string>& texts);
     bool Children(const std::string& element, std::vector<std::string>& names);
     bool CursorLocked();
+    bool LockCursor(bool on);
+    bool MenuOpen();
+    bool CloseMenu();
     void FreeCursor();
     void ReturnCursor(bool wasLocked);
     void SuppressInput();
     bool RestoreHealth();
     bool SetPlayerPosition(const float* value);
+    bool PlacePlayer(const float* value, float yaw);
     bool TintCrosshair(const float* rgba);
     ok_object CrosshairImage();
     std::vector<ok_object> FindAll(const std::string& qualifiedType);

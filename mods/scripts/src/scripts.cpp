@@ -9,6 +9,7 @@
 #include "remote.h"
 #include "render.h"
 #include "runtime.h"
+#include "video.h"
 #include <windows.h>
 #include <chrono>
 #include <cstdio>
@@ -78,6 +79,7 @@ namespace {
         editor::Tick(dt);
         api::HoldCursor();
         if (api::Blocking()) game::SuppressInput();
+        video::Tick();
         images::Sweep();
         render::Frame();
     }
@@ -93,6 +95,7 @@ namespace {
         reloading = true;
         api::Unblock();
         overhead::Clear();
+        video::Hide();
     }
 
     void OnWorld(ok_call*, void*) {
@@ -120,6 +123,7 @@ namespace {
         host = api;
         game::Attach(api);
         overhead::Attach(api);
+        video::Attach(api);
         build::Attach(api);
         tools::Attach(api);
         editor::Attach(api);
@@ -129,6 +133,7 @@ namespace {
         server = remote::Start(GameFolder() / "scripts-server");
         api::SetSender(remote::Send);
         images::SetSource(remote::Want);
+        video::SetStream(remote::Address);
         api->on("frame", OnFrame, nullptr);
         api->on("loading.start", OnLoading, nullptr);
         api->on("world.loaded", OnWorld, nullptr);

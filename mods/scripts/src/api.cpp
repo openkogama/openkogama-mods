@@ -7,6 +7,7 @@
 #include "files.h"
 #include "images.h"
 #include "frame.h"
+#include "video.h"
 #include "lua.h"
 #include "lauxlib.h"
 #include "imgui.h"
@@ -786,6 +787,11 @@ namespace api {
             return PushVector(L, game::CameraPosition(value), value);
         }
 
+        int CameraForward(lua_State* L) {
+            float value[3];
+            return PushVector(L, game::CameraForward(value), value);
+        }
+
         int ServerSend(lua_State* L) {
             size_t nameLength = 0, dataLength = 0;
             const char* name = luaL_checklstring(L, 1, &nameLength);
@@ -913,6 +919,10 @@ namespace api {
         }
 
         int InputLocked(lua_State* L) {
+            if (!lua_isnoneornil(L, 1)) {
+                lua_pushboolean(L, game::LockCursor(lua_toboolean(L, 1)));
+                return 1;
+            }
             lua_pushboolean(L, game::CursorLocked());
             return 1;
         }
@@ -925,6 +935,93 @@ namespace api {
         int ScreenFullscreen(lua_State* L) {
             if (!lua_isnoneornil(L, 1)) game::SetFullscreen(lua_toboolean(L, 1));
             lua_pushboolean(L, game::Fullscreen());
+            return 1;
+        }
+
+        constexpr lua_Integer VideoFiles = 1024;
+        constexpr double VideoReach = 100000;
+        constexpr double VideoSpan = 200;
+
+        double VideoNumber(lua_State* L, int index, double low, double high) {
+            double value = luaL_checknumber(L, index);
+            if (!(value >= low && value <= high)) luaL_argerror(L, index, "the number is out of range");
+            return value;
+        }
+
+        int VideoShow(lua_State* L) {
+            std::vector<std::string> files;
+            bool parts = lua_istable(L, 1);
+            if (parts) {
+                lua_Integer count = luaL_len(L, 1);
+                if (count < 1 || count > VideoFiles) return luaL_argerror(L, 1, "a video is 1 to 1024 files");
+                for (lua_Integer i = 1; i <= count; i++) {
+                    lua_geti(L, 1, i);
+                    const char* id = lua_type(L, -1) == LUA_TSTRING ? lua_tostring(L, -1) : nullptr;
+                    if (!id || !images::Served(id)) return luaL_argerror(L, 1, "a file id is the 64 hex digits the server gives");
+                    files.push_back(id);
+                    lua_pop(L, 1);
+                }
+            }
+            else {
+                std::string id = luaL_checkstring(L, 1);
+                if (!images::Served(id)) return luaL_argerror(L, 1, "a file id is the 64 hex digits the server gives");
+                files.push_back(id);
+            }
+            float position[3];
+            for (int i = 0; i < 3; i++) position[i] = (float)VideoNumber(L, i + 2, -VideoReach, VideoReach);
+            float yaw = (float)VideoNumber(L, 5, -3600, 3600);
+            float width = (float)VideoNumber(L, 6, 0.1, VideoSpan), height = (float)VideoNumber(L, 7, 0.1, VideoSpan);
+            bool loop = false;
+            float volume = 1;
+            if (lua_istable(L, 8)) {
+                lua_getfield(L, 8, "loop");
+                loop = lua_toboolean(L, -1);
+                lua_getfield(L, 8, "volume");
+                if (lua_isnumber(L, -1)) volume = (float)std::clamp(lua_tonumber(L, -1), 0.0, 1.0);
+                lua_pop(L, 2);
+            }
+            lua_pushboolean(L, video::Show(runtime::Name(L), files, !parts, position, yaw, width, height, loop, volume));
+            return 1;
+        }
+
+        int VideoHide(lua_State* L) {
+            video::Forget(runtime::Name(L));
+            return 0;
+        }
+
+        int VideoState(lua_State* L) {
+            lua_pushstring(L, video::Owner() == runtime::Name(L) ? video::State() : "none");
+            return 1;
+        }
+
+        int VideoTime(lua_State* L) {
+            bool mine = video::Owner() == runtime::Name(L);
+            if (mine && !lua_isnoneornil(L, 1)) video::Seek(VideoNumber(L, 1, 0, 86400 * 7));
+            double time = mine ? video::Time() : -1;
+            if (time < 0) lua_pushnil(L);
+            else lua_pushnumber(L, time);
+            return 1;
+        }
+
+        int VideoLength(lua_State* L) {
+            double length = video::Owner() == runtime::Name(L) ? video::Length() : -1;
+            if (length < 0) lua_pushnil(L);
+            else lua_pushnumber(L, length);
+            return 1;
+        }
+
+        int VideoVolume(lua_State* L) {
+            if (video::Owner() == runtime::Name(L)) video::Volume((float)VideoNumber(L, 1, 0, 1));
+            return 0;
+        }
+
+        int VideoPause(lua_State* L) {
+            if (video::Owner() == runtime::Name(L)) video::Pause(lua_toboolean(L, 1));
+            return 0;
+        }
+
+        int VideoSupported(lua_State* L) {
+            lua_pushboolean(L, video::Supported());
             return 1;
         }
 
@@ -1035,7 +1132,13 @@ namespace api {
                 value[i] = (float)luaL_checknumber(L, i + 1);
                 luaL_argcheck(L, std::isfinite(value[i]) && std::fabs(value[i]) <= 1e6, i + 1, "bad coordinate");
             }
-            lua_pushboolean(L, game::SetPlayerPosition(value));
+            if (lua_isnoneornil(L, 4)) {
+                lua_pushboolean(L, game::SetPlayerPosition(value));
+                return 1;
+            }
+            float yaw = (float)luaL_checknumber(L, 4);
+            luaL_argcheck(L, std::isfinite(yaw), 4, "bad direction");
+            lua_pushboolean(L, game::PlacePlayer(value, yaw));
             return 1;
         }
 
@@ -1278,6 +1381,41 @@ namespace api {
 
         int CameraFov(lua_State* L) { return HeldNumber(L, "fov", tools::HoldFov, tools::Fov, 1, 179); }
         int CameraDistance(lua_State* L) { return HeldNumber(L, "distance", tools::HoldDistance, tools::Distance, 0.1, 1000); }
+
+        int CameraOrbit(lua_State* L) {
+            if (lua_gettop(L) >= 2) {
+                double yaw = luaL_checknumber(L, 1), pitch = luaL_checknumber(L, 2);
+                luaL_argcheck(L, yaw >= -100000 && yaw <= 100000, 1, "out of range");
+                luaL_argcheck(L, pitch >= -89 && pitch <= 89, 2, "out of range");
+                lua_pushboolean(L, tools::SetOrbit((float)yaw, (float)pitch));
+                return 1;
+            }
+            float yaw = 0, pitch = 0;
+            if (!tools::Orbit(yaw, pitch)) return 0;
+            lua_pushnumber(L, yaw);
+            lua_pushnumber(L, pitch);
+            return 2;
+        }
+
+        int CameraAim(lua_State* L) {
+            if (Off(L, 1)) {
+                DropTool("aim");
+                return 0;
+            }
+            double height = luaL_checknumber(L, 1), side = luaL_optnumber(L, 2, 0);
+            luaL_argcheck(L, height >= -100 && height <= 100, 1, "out of range");
+            luaL_argcheck(L, side >= -1000 && side <= 1000, 2, "out of range");
+            tools::HoldAim((float)height, (float)side);
+            OwnTool(L, "aim");
+            return 0;
+        }
+
+        int PlayerHeading(lua_State* L) {
+            float yaw = 0;
+            if (!tools::Heading(yaw)) return 0;
+            lua_pushnumber(L, yaw);
+            return 1;
+        }
 
         int CameraFar(lua_State* L) {
             if (!lua_isnoneornil(L, 1)) {
@@ -1883,7 +2021,20 @@ namespace api {
             return 1;
         }
 
+        int GameMenu(lua_State* L) {
+            if (!lua_isnoneornil(L, 1)) {
+                lua_pushboolean(L, lua_toboolean(L, 1) ? game::LockCursor(false) : game::CloseMenu());
+                return 1;
+            }
+            lua_pushboolean(L, game::MenuOpen());
+            return 1;
+        }
+
         int GamePlaying(lua_State* L) {
+            if (!lua_isnoneornil(L, 1)) {
+                lua_pushboolean(L, tools::SetPlaying(lua_toboolean(L, 1)));
+                return 1;
+            }
             lua_pushboolean(L, tools::Playing());
             return 1;
         }
@@ -2023,8 +2174,12 @@ namespace api {
         };
         static const luaL_Reg screen[] = {{"size", ScreenSize}, {"fullscreen", ScreenFullscreen}, {"resolution", ScreenResolution}, {"capture", ScreenCapture}, {nullptr, nullptr}};
         static const luaL_Reg sound[] = {{"muted", SoundMuted}, {nullptr, nullptr}};
+        static const luaL_Reg videoLibrary[] = {
+            {"show", VideoShow}, {"hide", VideoHide}, {"state", VideoState}, {"time", VideoTime}, {"length", VideoLength},
+            {"volume", VideoVolume}, {"pause", VideoPause}, {"supported", VideoSupported}, {nullptr, nullptr},
+        };
         static const luaL_Reg input[] = {{"down", InputDown}, {"mouse", InputMouse}, {"locked", InputLocked}, {"block", InputBlock}, {"cursor", InputCursor}, {"wheel", InputWheel}, {"consume", InputConsume}, {"binding", InputBinding}, {"rebind", InputRebind}, {"resetbinding", InputResetBinding}, {"keycodes", InputKeyCodes}, {nullptr, nullptr}};
-        static const luaL_Reg player[] = {{"position", PlayerPosition}, {"name", PlayerName}, {"health", PlayerHealth}, {"god", PlayerGod}, {"teleport", PlayerTeleport}, {"respawn", PlayerRespawn}, {nullptr, nullptr}};
+        static const luaL_Reg player[] = {{"position", PlayerPosition}, {"name", PlayerName}, {"health", PlayerHealth}, {"god", PlayerGod}, {"teleport", PlayerTeleport}, {"respawn", PlayerRespawn}, {"heading", PlayerHeading}, {nullptr, nullptr}};
         static const luaL_Reg build[] = {
             {"limit", BuildLimit}, {"materials", BuildMaterials}, {"muzzle", BuildMuzzle}, {"face", BuildFace}, {"blue", BuildBlue},
             {"grid", BuildGrid}, {"scale", BuildScale}, {"step", BuildStep}, {"speed", BuildSpeed}, {"sliders", BuildSliders},
@@ -2032,8 +2187,8 @@ namespace api {
             {"objectlinks", BuildObjectLinks}, {"linkfix", BuildLinkFix}, {"flags", BuildFlags}, {nullptr, nullptr},
         };
         static const luaL_Reg camera[] = {
-            {"position", CameraPosition}, {"fov", CameraFov}, {"distance", CameraDistance}, {"far", CameraFar}, {"near", CameraNear},
-            {"orthographic", CameraOrthographic}, {"shadows", CameraShadows}, {"sensitivity", CameraSensitivity}, {nullptr, nullptr},
+            {"position", CameraPosition}, {"forward", CameraForward}, {"fov", CameraFov}, {"distance", CameraDistance}, {"far", CameraFar}, {"near", CameraNear},
+            {"orthographic", CameraOrthographic}, {"shadows", CameraShadows}, {"sensitivity", CameraSensitivity}, {"orbit", CameraOrbit}, {"aim", CameraAim}, {nullptr, nullptr},
         };
         static const luaL_Reg editor[] = {
             {"target", EditorTarget}, {"selected", EditorSelected}, {"material", EditorMaterial}, {"pick", EditorPick},
@@ -2044,7 +2199,7 @@ namespace api {
             {"notifications", GraphicsNotifications}, {nullptr, nullptr},
         };
         static const luaL_Reg game[] = {
-            {"mode", GameMode}, {"ping", GamePing}, {"antiafk", GameAntiAfk}, {"info", GameInfo}, {"notify", GameNotify}, {"playing", GamePlaying},
+            {"mode", GameMode}, {"ping", GamePing}, {"antiafk", GameAntiAfk}, {"info", GameInfo}, {"notify", GameNotify}, {"playing", GamePlaying}, {"menu", GameMenu},
             {"elite", GameElite}, {"antiban", GameAntiBan}, {"thirdperson", GameThirdPerson}, {"fastrespawn", GameFastRespawn}, {"railgun", GameRailgun},
             {nullptr, nullptr},
         };
@@ -2061,6 +2216,7 @@ namespace api {
         Library(L, "server", server);
         Library(L, "hud", hud);
         Library(L, "sound", sound);
+        Library(L, "video", videoLibrary);
         Library(L, "build", build);
         Library(L, "editor", editor);
         Library(L, "graphics", graphics);
@@ -2104,6 +2260,7 @@ namespace api {
     }
 
     void Forget(const std::string& script) {
+        video::Forget(script);
         windowsOf.erase(script);
         blockers.erase(script);
         ReleaseCursor(script);

@@ -110,6 +110,8 @@ namespace images {
         return source ? source(id, path) : State::Failed;
     }
 
+    State Locate(const std::string& id, std::filesystem::path& path) { return source ? source(id, path) : State::Failed; }
+
     Image Get(lua_State* L, const char* file) {
         bool served = Served(file);
         if (!served && !Inside(file)) luaL_error(L, "image '%s' has to be a file in the script folder or a file id from the server", file);

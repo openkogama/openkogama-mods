@@ -111,6 +111,7 @@ add_library(scripts_core STATIC
     ${SCRIPTS}/src/textures.cpp
     ${SCRIPTS}/src/frame.cpp
     ${SCRIPTS}/src/overhead.cpp
+    ${SCRIPTS}/src/video.cpp
     ${IMGUI}/imgui.cpp
     ${IMGUI}/imgui_draw.cpp
     ${IMGUI}/imgui_tables.cpp

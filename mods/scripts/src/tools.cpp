@@ -20,6 +20,10 @@ namespace tools {
         const OkMod* api = nullptr;
         std::optional<float> fov;
         std::optional<float> distance;
+        std::optional<std::pair<float, float>> aim;
+        bool aimRemembered = false;
+        float rememberedHeight = 1.5f;
+        float rememberedOffset[3] = {0, 2.5f, 0};
         std::optional<bool> fog;
         std::optional<float> fogDensity;
         std::optional<float> sensitivityBase;
@@ -141,6 +145,38 @@ namespace tools {
             if (ok_object camera = ThirdPersonCamera()) api->set_field_num(camera, "PlaymodeCamera", "distanceToAvatar", *distance);
         }
 
+        void KeepAim() {
+            if (!aim) return;
+            ok_object camera = ThirdPersonCamera();
+            float* offset = camera ? (float*)api->field_ptr(camera, "PlaymodeCamera", "currentLookAtOffset") : nullptr;
+            if (!offset) return;
+            if (!aimRemembered) {
+                aimRemembered = true;
+                rememberedHeight = (float)api->field_num(camera, "PlaymodeCamera", "height", 1.5);
+                std::memcpy(rememberedOffset, offset, sizeof(rememberedOffset));
+            }
+            api->set_field_num(camera, "PlaymodeCamera", "height", aim->first);
+            offset[0] = aim->second;
+            offset[1] = 0;
+            offset[2] = 0;
+        }
+
+        void RestoreAim() {
+            if (!aimRemembered) return;
+            aimRemembered = false;
+            ok_object camera = api ? ThirdPersonCamera() : 0;
+            float* offset = camera ? (float*)api->field_ptr(camera, "PlaymodeCamera", "currentLookAtOffset") : nullptr;
+            if (!offset) return;
+            api->set_field_num(camera, "PlaymodeCamera", "height", rememberedHeight);
+            std::memcpy(offset, rememberedOffset, sizeof(rememberedOffset));
+        }
+
+        float* OrbitAngles() {
+            ok_object camera = ThirdPersonCamera();
+            ok_object target = camera ? api->field_obj(camera, "PlaymodeCamera", "targetRot") : 0;
+            return target ? (float*)api->field_ptr(target, "TargetRotation", "eulerAngles") : nullptr;
+        }
+
         void RestoreFogDensity() {
             if (!fogRemembered) return;
             fogRemembered = false;
@@ -244,6 +280,7 @@ namespace tools {
         if (!api) return;
         KeepFov();
         KeepDistance();
+        KeepAim();
         KeepFog();
         KeepAntiAfk();
         if (crosshair) game::TintCrosshair(crosshairColor);
@@ -252,6 +289,10 @@ namespace tools {
     void Clear(const std::string& setting) {
         if (setting == "fov") fov.reset();
         else if (setting == "distance") distance.reset();
+        else if (setting == "aim") {
+            aim.reset();
+            RestoreAim();
+        }
         else if (setting == "fog") {
             fog.reset();
             fogDensity.reset();
@@ -277,6 +318,15 @@ namespace tools {
     bool Playing() {
         ok_object game = Static("MVGameControllerBase", "get_Game");
         return game && Flag(game, "MVNetworkGame", "get_IsPlaying");
+    }
+
+    bool SetPlaying(bool on) {
+        if (!api || Mode() != "edit" || Playing() == on) return false;
+        const char* type = on ? "DesktopEditModeController" : "DesktopPlayModeController";
+        ok_object ui = Static("MVGameControllerBase", on ? "get_EditModeUI" : "get_PlayModeUI");
+        if (!ui || !api->is_a(ui, type)) return false;
+        api->invoke(ui, type, on ? "EnterPlayMode" : "LeaveEditPlayMode", 0, nullptr, "", 'v');
+        return true;
     }
 
     bool Target(int& id) {
@@ -339,6 +389,38 @@ namespace tools {
     void HoldDistance(float value) {
         distance = value;
         if (api) KeepDistance();
+    }
+
+    bool Orbit(float& yaw, float& pitch) {
+        float* angles = api ? OrbitAngles() : nullptr;
+        if (!angles) return false;
+        pitch = angles[0] > 180 ? angles[0] - 360 : angles[0];
+        yaw = angles[1];
+        return true;
+    }
+
+    bool SetOrbit(float yaw, float pitch) {
+        float* angles = api ? OrbitAngles() : nullptr;
+        if (!angles) return false;
+        angles[0] = pitch;
+        angles[1] = yaw;
+        angles[2] = 0;
+        return true;
+    }
+
+    void HoldAim(float height, float side) {
+        aim = std::make_pair(height, side);
+        if (api) KeepAim();
+    }
+
+    bool Heading(float& yaw) {
+        ok_object camera = api ? ThirdPersonCamera() : 0;
+        ok_object body = camera ? api->field_obj(camera, "PlaymodeCamera", "lookAtTransform") : 0;
+        ok_object boxed = Call(body, "UnityEngine.Transform", "get_eulerAngles");
+        ok_vec3 angles{0, 0, 0};
+        if (!boxed || !api->unbox(boxed, &angles, sizeof(angles))) return false;
+        yaw = angles.y;
+        return true;
     }
 
     bool Far(float& value) {

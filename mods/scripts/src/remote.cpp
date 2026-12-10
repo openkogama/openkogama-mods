@@ -508,6 +508,12 @@ namespace remote {
         return taken;
     }
 
+    bool Address(const std::string& id, std::string& url) {
+        if (root.empty() || key.empty() || !images::Served(id)) return false;
+        url = root + "/api/scripts/" + id + ".mp4?key=" + key;
+        return true;
+    }
+
     images::State Want(const std::string& id, fs::path& path) {
         if (root.empty() || key.empty() || !images::Served(id)) return images::State::Failed;
         path = downloads / id;

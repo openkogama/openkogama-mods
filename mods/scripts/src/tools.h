@@ -21,6 +21,7 @@ namespace tools {
 
     std::string Mode();
     bool Playing();
+    bool SetPlaying(bool on);
     bool Target(int& id);
     bool Selected(std::vector<int>& ids);
     bool Material(int& id);
@@ -30,6 +31,10 @@ namespace tools {
     void HoldFov(float value);
     bool Distance(float& value);
     void HoldDistance(float value);
+    bool Orbit(float& yaw, float& pitch);
+    bool SetOrbit(float yaw, float pitch);
+    void HoldAim(float height, float side);
+    bool Heading(float& yaw);
     bool Far(float& value);
     bool SetFar(float value);
     bool Near(float& value);

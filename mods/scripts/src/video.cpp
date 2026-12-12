@@ -95,6 +95,7 @@ namespace video {
 
         const OkMod* api = nullptr;
         Locator locate = nullptr;
+        Space space = nullptr;
         Calls calls;
         void* (*resolve)(const char*) = nullptr;
         uintptr_t (*hold)(void*, int) = nullptr;
@@ -335,6 +336,11 @@ namespace video {
             }
             if (waiting) return;
             if (!Mp4(parts.front())) return Fail("the file is not an mp4");
+            for (const auto& [joining, state] : joins)
+                if (joining != screen.path && state->load() == 0) return;
+            std::uintmax_t needed = 0;
+            for (const fs::path& part : parts) needed += fs::file_size(part, error);
+            if (error || !space || !space(needed)) return Fail("there is no room left for videos");
             screen.stage = Stage::Joining;
             std::shared_ptr<std::atomic<int>>& running = joins[screen.path];
             if (running && running->load() == 0) {
@@ -388,6 +394,8 @@ namespace video {
     void Attach(const OkMod* host) { api = host; }
 
     void SetStream(Locator locator) { locate = locator; }
+
+    void SetSpace(Space check) { space = check; }
 
     bool Supported() {
         if (supported < 0) {

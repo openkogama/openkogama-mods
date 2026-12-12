@@ -961,6 +961,9 @@ namespace api {
                     files.push_back(id);
                     lua_pop(L, 1);
                 }
+                std::vector<std::string> sorted = files;
+                std::sort(sorted.begin(), sorted.end());
+                if (std::adjacent_find(sorted.begin(), sorted.end()) != sorted.end()) return luaL_argerror(L, 1, "a video lists each file once");
             }
             else {
                 std::string id = luaL_checkstring(L, 1);

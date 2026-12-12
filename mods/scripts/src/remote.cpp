@@ -337,7 +337,7 @@ namespace remote {
 
         bool Download(const std::string& id) {
             std::string body;
-            return Get("/api/scripts/" + id + "?key=" + key, body, FileLimit) && Sha256(body) == id && Keep(downloads, id, body);
+            return Get("/api/scripts/" + id + "?key=" + key, body, FileLimit) && Sha256(body) == id && Room(body.size()) && Keep(downloads, id, body);
         }
 
         void Pulling() {
@@ -376,7 +376,7 @@ namespace remote {
             }
             std::sort(kept.begin(), kept.end(), [](const Kept& a, const Kept& b) { return a.time < b.time; });
             for (const Kept& file : kept) {
-                if (total <= DownloadsLimit) break;
+                if (total <= DownloadsLimit / 2) break;
                 fs::remove(file.path, error);
                 total -= file.size;
             }
@@ -512,6 +512,17 @@ namespace remote {
         if (root.empty() || key.empty() || !images::Served(id)) return false;
         url = root + "/api/scripts/" + id + ".mp4?key=" + key;
         return true;
+    }
+
+    bool Room(std::uintmax_t bytes) {
+        std::uintmax_t used = 0;
+        std::error_code error;
+        for (fs::directory_iterator entry(downloads, error), end; !error && entry != end; entry.increment(error)) {
+            std::error_code sizeError;
+            std::uintmax_t size = entry->file_size(sizeError);
+            if (!sizeError) used += size;
+        }
+        return used + bytes <= DownloadsLimit;
     }
 
     images::State Want(const std::string& id, fs::path& path) {

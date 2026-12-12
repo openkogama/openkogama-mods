@@ -134,6 +134,7 @@ namespace {
         api::SetSender(remote::Send);
         images::SetSource(remote::Want);
         video::SetStream(remote::Address);
+        video::SetSpace(remote::Room);
         api->on("frame", OnFrame, nullptr);
         api->on("loading.start", OnLoading, nullptr);
         api->on("world.loaded", OnWorld, nullptr);

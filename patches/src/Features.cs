@@ -19,6 +19,7 @@ public static class Features
         ("anticheat_off", "CheatHandling", "ExecuteBan", null),
 
         ("third_person", "PickupItem", "get_FirstPerson", 0),
+        ("third_person", "Assets.Scripts.Pickups.PickupItemCustomGun", "get_FirstPerson", 0),
         ("hide_notifications", "NotificationController", "OnNotificationReceived", null),
         ("hide_notifications", "NotificationsManager", "InstantiateNotification", null),
         ("fast_respawn", "DeathUIController", "StartDeathBriefing", null),
@@ -29,6 +30,7 @@ public static class Features
         ("antiban", "MVNetworkGame.OperationRequests", "Expel", null),
         ("antiban", "MVNetworkGame.OperationRequests", "Kick", null),
         ("railgun_override", "PickupItemRailGun", "DoChargingAnimation", null),
+        ("no_crush", "MVRigidBody.StuckEvaluator", "Update", 0),
     ];
 
     public static readonly (string Event, string Type, string Method)[] Hooks =

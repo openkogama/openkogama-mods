@@ -34,6 +34,7 @@ namespace tools {
     bool Orbit(float& yaw, float& pitch);
     bool SetOrbit(float yaw, float pitch);
     void HoldAim(float height, float side);
+    void Ignore(int id, bool on);
     bool Heading(float& yaw);
     bool Far(float& value);
     bool SetFar(float value);

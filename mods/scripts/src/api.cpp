@@ -1,6 +1,7 @@
 #include "api.h"
 #include "runtime.h"
 #include "game.h"
+#include "render.h"
 #include "build.h"
 #include "tools.h"
 #include "editor.h"
@@ -8,9 +9,15 @@
 #include "images.h"
 #include "frame.h"
 #include "video.h"
+#include "sound.h"
+#include "chat.h"
+#include "profile.h"
 #include "lua.h"
 #include "lauxlib.h"
 #include "imgui.h"
+#include <windows.h>
+#include <shellapi.h>
+#include <objbase.h>
 #include <algorithm>
 #include <cctype>
 #include <cfloat>
@@ -20,6 +27,7 @@
 #include <filesystem>
 #include <map>
 #include <set>
+#include <thread>
 
 namespace api {
     namespace {
@@ -150,6 +158,15 @@ namespace api {
         constexpr size_t TableRows = 1024;
         constexpr int TableColumns = 16;
         std::set<std::string> gods;
+        int playersShown = -1;
+        std::string playersOwner;
+
+        void DropPlayers() {
+            if (playersShown < 0) return;
+            playersShown = -1;
+            playersOwner.clear();
+            game::RecountPlayers();
+        }
         double wheelPending = 0;
         double wheelFrame = 0;
         double keepClock = 0;
@@ -469,6 +486,21 @@ namespace api {
             if (nearest) list->AddCallback(frame::Sampler, nullptr);
         }
 
+        bool Numbers(lua_State* L, int options, const char* name, float* value, int count) {
+            if (!Field(L, options, name)) return false;
+            if (!lua_istable(L, -1)) {
+                lua_pop(L, 1);
+                return false;
+            }
+            for (int i = 0; i < count; i++) {
+                lua_rawgeti(L, -1, i + 1);
+                if (lua_isnumber(L, -1)) value[i] = (float)lua_tonumber(L, -1);
+                lua_pop(L, 1);
+            }
+            lua_pop(L, 1);
+            return true;
+        }
+
         int HudImage(lua_State* L) {
             NeedDraw(L);
             images::Image image = images::Get(L, luaL_checkstring(L, 1));
@@ -477,12 +509,33 @@ namespace api {
             ImU32 tint = ColorOption(L, 6, "color", IM_COL32_WHITE);
             float rounding = Number(L, 6, "rounding", 0.0f);
             bool nearest = Nearest(L, 6);
+            float uv[4] = {0, 0, 1, 1};
+            Numbers(L, 6, "uv", uv, 4);
+            ImVec2 from(uv[0], uv[1]), to(uv[2], uv[3]);
+            float turn = Number(L, 6, "turn", 0.0f);
+            float around[2] = {x + w / 2, y + h / 2};
+            Numbers(L, 6, "around", around, 2);
+            float clip[4] = {0, 0, 0, 0};
+            bool clipped = Numbers(L, 6, "clip", clip, 4);
             if (!image.texture) return 0;
             ImTextureRef texture((ImTextureID)image.texture);
+            if (clipped) Hud()->PushClipRect(ImVec2(clip[0], clip[1]), ImVec2(clip[0] + clip[2], clip[1] + clip[3]), true);
             Filtered(Hud(), nearest);
-            if (rounding > 0) Hud()->AddImageRounded(texture, ImVec2(x, y), ImVec2(x + w, y + h), ImVec2(0, 0), ImVec2(1, 1), tint, rounding);
-            else Hud()->AddImage(texture, ImVec2(x, y), ImVec2(x + w, y + h), ImVec2(0, 0), ImVec2(1, 1), tint);
+            if (turn != 0) {
+                float c = std::cos(turn), s = std::sin(turn);
+                ImVec2 corners[4] = {ImVec2(x, y), ImVec2(x + w, y), ImVec2(x + w, y + h), ImVec2(x, y + h)};
+                for (ImVec2& corner : corners) {
+                    float dx = corner.x - around[0], dy = corner.y - around[1];
+                    corner = ImVec2(around[0] + dx * c - dy * s, around[1] + dx * s + dy * c);
+                }
+                Hud()->AddImageQuad(texture, corners[0], corners[1], corners[2], corners[3], from, ImVec2(to.x, from.y), to, ImVec2(from.x, to.y), tint);
+            } else if (rounding > 0) {
+                Hud()->AddImageRounded(texture, ImVec2(x, y), ImVec2(x + w, y + h), from, to, tint, rounding);
+            } else {
+                Hud()->AddImage(texture, ImVec2(x, y), ImVec2(x + w, y + h), from, to, tint);
+            }
             Unfiltered(Hud(), nearest);
+            if (clipped) Hud()->PopClipRect();
             return 0;
         }
 
@@ -767,11 +820,52 @@ namespace api {
             return PushVector(L, game::PlayerPosition(value), value);
         }
 
+        int WorldTransform(lua_State* L) {
+            float position[3], rotation[4];
+            if (!game::ObjectTransform((int)luaL_checkinteger(L, 1), position, rotation)) return 0;
+            for (float value : position) lua_pushnumber(L, value);
+            for (float value : rotation) lua_pushnumber(L, value);
+            return 7;
+        }
+
+        int WorldPlace(lua_State* L) {
+            int id = (int)luaL_checkinteger(L, 1);
+            float before[3], turned[4];
+            bool known = game::PlacedFrom(id, before, turned);
+            if (lua_gettop(L) > 1) {
+                float position[3], rotation[4];
+                for (int i = 0; i < 3; i++) position[i] = (float)luaL_checknumber(L, 2 + i);
+                for (int i = 0; i < 4; i++) rotation[i] = (float)luaL_checknumber(L, 5 + i);
+                float length = std::sqrt(rotation[0] * rotation[0] + rotation[1] * rotation[1] + rotation[2] * rotation[2] + rotation[3] * rotation[3]);
+                bool finite = std::isfinite(length) && std::isfinite(position[0]) && std::isfinite(position[1]) && std::isfinite(position[2]);
+                if (!finite || length < 1e-6f) return luaL_error(L, "world.place needs a position and a rotation quaternion");
+                for (float& part : rotation) part /= length;
+                game::PlaceObject(id, position, rotation);
+            }
+            if (!known) return 0;
+            for (float value : before) lua_pushnumber(L, value);
+            for (float value : turned) lua_pushnumber(L, value);
+            return 7;
+        }
+
         int PlayerHealth(lua_State* L) {
             float health = 0, most = 0;
             if (!game::PlayerHealth(health, most)) return 0;
             lua_pushnumber(L, health);
             lua_pushnumber(L, most);
+            return 2;
+        }
+
+        int PlayerVehicle(lua_State* L) {
+            float value[3];
+            return PushVector(L, game::PlayerVehicle(value), value);
+        }
+
+        int PlayerAmmo(lua_State* L) {
+            int count = 0, item = 0;
+            if (!game::PlayerAmmo(count, item)) return 0;
+            lua_pushinteger(L, count);
+            lua_pushinteger(L, item);
             return 2;
         }
 
@@ -909,6 +1003,11 @@ namespace api {
             return 1;
         }
 
+        int InputRelease(lua_State* L) {
+            lua_pushboolean(L, render::Release(luaL_checkstring(L, 1)));
+            return 1;
+        }
+
         int InputConsume(lua_State* L) {
             std::string key = Lower(luaL_checkstring(L, 1));
             bool on = lua_isnoneornil(L, 2) || lua_toboolean(L, 2);
@@ -1028,6 +1127,19 @@ namespace api {
             return 1;
         }
 
+        int SoundPlay(lua_State* L) {
+            const char* file = luaL_checkstring(L, 1);
+            if (!sound::Valid(file)) return luaL_error(L, "sound '%s' has to be a WAV file in the script folder", file);
+            double volume = luaL_optnumber(L, 2, 1);
+            lua_pushboolean(L, sound::Play(runtime::Name(L), runtime::Root(L), file, volume >= 0 ? (float)std::min(volume, 1.0) : 0.0f));
+            return 1;
+        }
+
+        int SoundStop(lua_State* L) {
+            sound::Stop(runtime::Name(L));
+            return 0;
+        }
+
         int SoundMuted(lua_State* L) {
             if (!lua_isnoneornil(L, 1)) game::SetMuted(lua_toboolean(L, 1));
             lua_pushboolean(L, game::Muted());
@@ -1048,6 +1160,20 @@ namespace api {
             return 1;
         }
 
+        int HudFill(lua_State* L) {
+            std::vector<double> fills;
+            if (!game::Fills(Element(L, 1), fills)) {
+                lua_pushnil(L);
+                return 1;
+            }
+            lua_createtable(L, (int)fills.size(), 0);
+            for (size_t i = 0; i < fills.size(); i++) {
+                lua_pushnumber(L, fills[i]);
+                lua_rawseti(L, -2, (lua_Integer)i + 1);
+            }
+            return 1;
+        }
+
         int HudList(lua_State* L) {
             std::vector<std::string> names;
             if (!game::Children(Element(L, 1), names)) {
@@ -1063,6 +1189,19 @@ namespace api {
         }
 
         bool Off(lua_State* L, int index) { return lua_isnoneornil(L, index) || (lua_isboolean(L, index) && !lua_toboolean(L, index)); }
+
+        int HudPlayers(lua_State* L) {
+            if (Off(L, 1)) {
+                DropPlayers();
+                return 0;
+            }
+            lua_Integer count = luaL_checkinteger(L, 1);
+            luaL_argcheck(L, count >= 0 && count <= 100000, 1, "out of range");
+            playersShown = (int)count;
+            playersOwner = runtime::Name(L);
+            game::ShowPlayerCount(playersShown);
+            return 0;
+        }
 
         int Toggle(lua_State* L, const char* setting, bool (*get)(), void (*set)(bool)) {
             if (lua_gettop(L) > 0) {
@@ -1142,6 +1281,16 @@ namespace api {
             float yaw = (float)luaL_checknumber(L, 4);
             luaL_argcheck(L, std::isfinite(yaw), 4, "bad direction");
             lua_pushboolean(L, game::PlacePlayer(value, yaw));
+            return 1;
+        }
+
+        int PlayerShift(lua_State* L) {
+            float offset[3];
+            for (int i = 0; i < 3; i++) {
+                offset[i] = (float)luaL_checknumber(L, i + 1);
+                luaL_argcheck(L, std::isfinite(offset[i]) && std::fabs(offset[i]) <= 1e6, i + 1, "bad offset");
+            }
+            lua_pushboolean(L, game::ShiftPlayer(offset));
             return 1;
         }
 
@@ -1410,6 +1559,18 @@ namespace api {
             luaL_argcheck(L, side >= -1000 && side <= 1000, 2, "out of range");
             tools::HoldAim((float)height, (float)side);
             OwnTool(L, "aim");
+            return 0;
+        }
+
+        int CameraIgnore(lua_State* L) {
+            if (Off(L, 1)) {
+                DropTool("ignore");
+                return 0;
+            }
+            lua_Integer id = luaL_checkinteger(L, 1);
+            luaL_argcheck(L, id > 0 && id <= 0x7FFFFFFF, 1, "out of range");
+            tools::Ignore((int)id, lua_isnoneornil(L, 2) || lua_toboolean(L, 2));
+            OwnTool(L, "ignore");
             return 0;
         }
 
@@ -1985,7 +2146,74 @@ namespace api {
             }
             return FlagToggle(L, "fast_respawn", false);
         }
+        const char* const Asker = "\x01open";
+        std::string asking;
+        std::string askedBy;
+        std::string askedHost;
+        float choices[2][4] = {};
+        bool placed = false;
+        int pressedOn = -1;
+        int chosen = -1;
+
+        void Launch(const std::string& url) {
+            std::wstring wide(url.begin(), url.end());
+            std::thread([wide] {
+                HRESULT com = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
+                ShellExecuteW(nullptr, L"open", wide.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+                if (SUCCEEDED(com)) CoUninitialize();
+            }).detach();
+        }
+
+        void StopAsking() {
+            asking.clear();
+            placed = false;
+            pressedOn = -1;
+            chosen = -1;
+            ReleaseCursor(Asker);
+        }
+
+        int ChoiceAt(float x, float y) {
+            if (!placed) return -1;
+            for (int i = 0; i < 2; i++)
+                if (x >= choices[i][0] && y >= choices[i][1] && x < choices[i][2] && y < choices[i][3]) return i;
+            return -1;
+        }
+
+        void Remember(int i) {
+            ImVec2 a = ImGui::GetItemRectMin(), b = ImGui::GetItemRectMax();
+            choices[i][0] = a.x;
+            choices[i][1] = a.y;
+            choices[i][2] = b.x;
+            choices[i][3] = b.y;
+        }
+
+        int GameOpen(lua_State* L) {
+            static ULONGLONG last = 0;
+            size_t length = 0;
+            const char* text = luaL_checklstring(L, 1, &length);
+            std::string url(text, length);
+            bool fine = length > 8 && length <= 512 && url.rfind("https://", 0) == 0;
+            for (unsigned char c : url) fine = fine && c > 32 && c < 127 && c != '"' && c != '\\' && c != '^' && c != '`';
+            ULONGLONG now = GetTickCount64();
+            if (!fine || !asking.empty() || now - last < 1000) {
+                lua_pushboolean(L, 0);
+                return 1;
+            }
+            last = now;
+            asking = url;
+            askedHost = url.substr(8, url.find_first_of("/?#:", 8) - 8);
+            askedBy = runtime::Name(L);
+            size_t colon = askedBy.find(':');
+            if (colon != std::string::npos) askedBy = askedBy.substr(colon + 1);
+            if (cursorHolders.empty()) cursorWasLocked = game::CursorLocked();
+            cursorHolders.insert(Asker);
+            game::FreeCursor();
+            lua_pushboolean(L, 1);
+            return 1;
+        }
+
         int GameRailgun(lua_State* L) { return FlagToggle(L, "railgun_override", false); }
+        int PlayerCrush(lua_State* L) { return FlagToggle(L, "no_crush", true); }
 
         int GameAntiBan(lua_State* L) {
             if (lua_gettop(L) > 0) {
@@ -2030,6 +2258,80 @@ namespace api {
                 return 1;
             }
             lua_pushboolean(L, game::MenuOpen());
+            return 1;
+        }
+
+        struct Setting {
+            const char* name;
+            int key;
+            double low;
+            double high;
+        };
+
+        const Setting Settings[] = {
+            {"sensitivity", 0, 1, 100}, {"framerate", 1, 0, 4}, {"textures", 2, -1, 2}, {"filter", 3, 0, 2},
+            {"anisotropic", 4, 0, 5}, {"antialiasing", 5, 0, 3}, {"lights", 6, 0, 2},
+        };
+
+        int GameSetting(lua_State* L) {
+            std::string name = luaL_checkstring(L, 1);
+            if (name == "reset") {
+                lua_pushboolean(L, profile::Reset());
+                return 1;
+            }
+            const Setting* setting = nullptr;
+            for (const Setting& known : Settings)
+                if (name == known.name) setting = &known;
+            if (!setting) return luaL_argerror(L, 1, "settings are sensitivity, framerate, textures, filter, anisotropic, antialiasing, lights and reset");
+            if (!lua_isnoneornil(L, 2)) {
+                double value = luaL_checknumber(L, 2);
+                if (!(value >= setting->low && value <= setting->high)) return luaL_argerror(L, 2, "out of range");
+                if (setting->key != 0 && value != std::floor(value)) return luaL_argerror(L, 2, "a whole number");
+                profile::Set(setting->key, value);
+            }
+            double value = 0;
+            if (!profile::Get(setting->key, value)) lua_pushnil(L);
+            else if (setting->key == 0) lua_pushnumber(L, value);
+            else lua_pushinteger(L, (lua_Integer)value);
+            return 1;
+        }
+
+        int ChatLines(lua_State* L) {
+            std::vector<chat::Line> lines;
+            if (!chat::Lines(lines)) {
+                lua_pushnil(L);
+                return 1;
+            }
+            lua_createtable(L, (int)lines.size(), 0);
+            for (size_t i = 0; i < lines.size(); i++) {
+                lua_pushlstring(L, lines[i].text.data(), lines[i].text.size());
+                lua_rawseti(L, -2, (lua_Integer)i + 1);
+            }
+            lua_createtable(L, (int)lines.size(), 0);
+            for (size_t i = 0; i < lines.size(); i++) {
+                lua_pushinteger(L, lines[i].id);
+                lua_rawseti(L, -2, (lua_Integer)i + 1);
+            }
+            return 2;
+        }
+
+        int ChatInput(lua_State* L) {
+            chat::Input input;
+            if (!chat::Typing(input)) {
+                lua_pushnil(L);
+                return 1;
+            }
+            lua_createtable(L, 0, 5);
+            lua_pushlstring(L, input.text.data(), input.text.size());
+            lua_setfield(L, -2, "text");
+            lua_pushinteger(L, (lua_Integer)input.caret);
+            lua_setfield(L, -2, "caret");
+            lua_pushinteger(L, (lua_Integer)input.anchor);
+            lua_setfield(L, -2, "anchor");
+            lua_pushboolean(L, input.typing);
+            lua_setfield(L, -2, "typing");
+            lua_pushlstring(L, input.channel.data(), input.channel.size());
+            lua_setfield(L, -2, "channel");
             return 1;
         }
 
@@ -2176,13 +2478,14 @@ namespace api {
             {"child", UiChild}, {"follow", UiFollow}, {nullptr, nullptr},
         };
         static const luaL_Reg screen[] = {{"size", ScreenSize}, {"fullscreen", ScreenFullscreen}, {"resolution", ScreenResolution}, {"capture", ScreenCapture}, {nullptr, nullptr}};
-        static const luaL_Reg sound[] = {{"muted", SoundMuted}, {nullptr, nullptr}};
+        static const luaL_Reg sound[] = {{"muted", SoundMuted}, {"play", SoundPlay}, {"stop", SoundStop}, {nullptr, nullptr}};
         static const luaL_Reg videoLibrary[] = {
             {"show", VideoShow}, {"hide", VideoHide}, {"state", VideoState}, {"time", VideoTime}, {"length", VideoLength},
             {"volume", VideoVolume}, {"pause", VideoPause}, {"supported", VideoSupported}, {nullptr, nullptr},
         };
-        static const luaL_Reg input[] = {{"down", InputDown}, {"mouse", InputMouse}, {"locked", InputLocked}, {"block", InputBlock}, {"cursor", InputCursor}, {"wheel", InputWheel}, {"consume", InputConsume}, {"binding", InputBinding}, {"rebind", InputRebind}, {"resetbinding", InputResetBinding}, {"keycodes", InputKeyCodes}, {nullptr, nullptr}};
-        static const luaL_Reg player[] = {{"position", PlayerPosition}, {"name", PlayerName}, {"health", PlayerHealth}, {"god", PlayerGod}, {"teleport", PlayerTeleport}, {"respawn", PlayerRespawn}, {"heading", PlayerHeading}, {nullptr, nullptr}};
+        static const luaL_Reg input[] = {{"down", InputDown}, {"mouse", InputMouse}, {"locked", InputLocked}, {"block", InputBlock}, {"cursor", InputCursor}, {"wheel", InputWheel}, {"consume", InputConsume}, {"release", InputRelease}, {"binding", InputBinding}, {"rebind", InputRebind}, {"resetbinding", InputResetBinding}, {"keycodes", InputKeyCodes}, {nullptr, nullptr}};
+        static const luaL_Reg player[] = {{"position", PlayerPosition}, {"name", PlayerName}, {"health", PlayerHealth}, {"ammo", PlayerAmmo}, {"vehicle", PlayerVehicle}, {"god", PlayerGod}, {"teleport", PlayerTeleport}, {"shift", PlayerShift}, {"respawn", PlayerRespawn}, {"heading", PlayerHeading}, {"crush", PlayerCrush}, {nullptr, nullptr}};
+        static const luaL_Reg world[] = {{"transform", WorldTransform}, {"place", WorldPlace}, {nullptr, nullptr}};
         static const luaL_Reg build[] = {
             {"limit", BuildLimit}, {"materials", BuildMaterials}, {"muzzle", BuildMuzzle}, {"face", BuildFace}, {"blue", BuildBlue},
             {"grid", BuildGrid}, {"scale", BuildScale}, {"step", BuildStep}, {"speed", BuildSpeed}, {"sliders", BuildSliders},
@@ -2191,7 +2494,7 @@ namespace api {
         };
         static const luaL_Reg camera[] = {
             {"position", CameraPosition}, {"forward", CameraForward}, {"fov", CameraFov}, {"distance", CameraDistance}, {"far", CameraFar}, {"near", CameraNear},
-            {"orthographic", CameraOrthographic}, {"shadows", CameraShadows}, {"sensitivity", CameraSensitivity}, {"orbit", CameraOrbit}, {"aim", CameraAim}, {nullptr, nullptr},
+            {"orthographic", CameraOrthographic}, {"shadows", CameraShadows}, {"sensitivity", CameraSensitivity}, {"orbit", CameraOrbit}, {"aim", CameraAim}, {"ignore", CameraIgnore}, {nullptr, nullptr},
         };
         static const luaL_Reg editor[] = {
             {"target", EditorTarget}, {"selected", EditorSelected}, {"material", EditorMaterial}, {"pick", EditorPick},
@@ -2204,17 +2507,25 @@ namespace api {
         static const luaL_Reg game[] = {
             {"mode", GameMode}, {"ping", GamePing}, {"antiafk", GameAntiAfk}, {"info", GameInfo}, {"notify", GameNotify}, {"playing", GamePlaying}, {"menu", GameMenu},
             {"elite", GameElite}, {"antiban", GameAntiBan}, {"thirdperson", GameThirdPerson}, {"fastrespawn", GameFastRespawn}, {"railgun", GameRailgun},
-            {nullptr, nullptr},
+            {"setting", GameSetting}, {"open", GameOpen}, {nullptr, nullptr},
         };
         static const luaL_Reg filesLibrary[] = {{"list", FilesList}, {"folder", FilesFolder}, {"read", FilesRead}, {"write", FilesWrite}, {nullptr, nullptr}};
+        static const luaL_Reg chatLibrary[] = {{"lines", ChatLines}, {"input", ChatInput}, {nullptr, nullptr}};
         static const luaL_Reg base64[] = {{"encode", Base64Encode}, {"decode", Base64Decode}, {nullptr, nullptr}};
         static const luaL_Reg server[] = {{"send", ServerSend}, {"file", ServerFile}, {nullptr, nullptr}};
-        static const luaL_Reg hud[] = {{"hide", HudHide}, {"show", HudShow}, {"shown", HudShown}, {"active", HudActive}, {"list", HudList}, {"text", InterfaceText}, {"click", InterfaceClick}, {"color", HudColor}, {"texture", HudTexture}, {nullptr, nullptr}};
+        static const luaL_Reg hud[] = {{"hide", HudHide}, {"show", HudShow}, {"shown", HudShown}, {"active", HudActive}, {"list", HudList}, {"text", InterfaceText}, {"fill", HudFill}, {"click", InterfaceClick}, {"players", HudPlayers}, {"color", HudColor}, {"texture", HudTexture}, {nullptr, nullptr}};
         Library(L, "draw", draw);
+        lua_getglobal(L, "draw");
+        lua_pushboolean(L, 1);
+        lua_setfield(L, -2, "uv");
+        lua_pushboolean(L, 1);
+        lua_setfield(L, -2, "turn");
+        lua_pop(L, 1);
         Library(L, "ui", ui);
         Library(L, "screen", screen);
         Library(L, "input", input);
         Library(L, "player", player);
+        Library(L, "world", world);
         Library(L, "camera", camera);
         Library(L, "server", server);
         Library(L, "hud", hud);
@@ -2226,6 +2537,7 @@ namespace api {
         Library(L, "game", game);
         Library(L, "files", filesLibrary);
         Library(L, "base64", base64);
+        Library(L, "chat", chatLibrary);
         lua_pushcfunction(L, Rgb);
         lua_setglobal(L, "rgb");
     }
@@ -2264,11 +2576,13 @@ namespace api {
 
     void Forget(const std::string& script) {
         video::Forget(script);
+        sound::Forget(script);
         windowsOf.erase(script);
         blockers.erase(script);
         ReleaseCursor(script);
         consumedBy.erase(script);
         gods.erase(script);
+        if (playersOwner == script) DropPlayers();
         for (auto entry = buildOwners.begin(); entry != buildOwners.end();) {
             if (entry->second != script) {
                 ++entry;
@@ -2312,7 +2626,66 @@ namespace api {
 
     bool God() { return !gods.empty(); }
 
+    bool Asking() { return !asking.empty(); }
+
+    void AskCancel() {
+        if (!asking.empty()) chosen = 1;
+    }
+
+    void AskClick(float x, float y, bool down) {
+        if (asking.empty()) return;
+        int at = ChoiceAt(x, y);
+        if (down) pressedOn = at;
+        else {
+            if (at >= 0 && at == pressedOn) chosen = at;
+            pressedOn = -1;
+        }
+    }
+
+    void Confirm() {
+        if (asking.empty()) return;
+        const char* title = "Open a link?##okmod-open";
+        if (!ImGui::IsPopupOpen(title)) ImGui::OpenPopup(title);
+        ImGuiIO& io = ImGui::GetIO();
+        ImGui::SetNextWindowPos(ImVec2(io.DisplaySize.x * 0.5f, io.DisplaySize.y * 0.5f), ImGuiCond_Always, ImVec2(0.5f, 0.5f));
+        ImGui::SetNextWindowSize(ImVec2(520, 0), ImGuiCond_Always);
+        bool done = false, go = false;
+        if (ImGui::BeginPopupModal(title, nullptr, ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoSavedSettings)) {
+            ImGui::TextWrapped("The script %s wants to open this link in your browser:", askedBy.c_str());
+            ImGui::Spacing();
+            ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1.0f, 0.84f, 0.0f, 1.0f));
+            ImGui::TextUnformatted(askedHost.c_str());
+            ImGui::PopStyleColor();
+            ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.7f, 0.7f, 0.7f, 1.0f));
+            ImGui::PushTextWrapPos(0.0f);
+            ImGui::TextUnformatted(asking.c_str());
+            ImGui::PopTextWrapPos();
+            ImGui::PopStyleColor();
+            ImGui::Spacing();
+            ImGui::TextDisabled("Esc cancels");
+            float half = (ImGui::GetContentRegionAvail().x - ImGui::GetStyle().ItemSpacing.x) * 0.5f;
+            if (ImGui::Button("Open", ImVec2(half, 0))) go = done = true;
+            Remember(0);
+            ImGui::SameLine();
+            if (ImGui::Button("Cancel", ImVec2(half, 0))) done = true;
+            Remember(1);
+            placed = true;
+            if (done) runtime::Log("open: answered through imgui");
+            else if (chosen >= 0) {
+                runtime::Log("open: answered through the window's clicks");
+                go = chosen == 0;
+                done = true;
+            }
+            if (done) ImGui::CloseCurrentPopup();
+            ImGui::EndPopup();
+        }
+        if (!done) return;
+        if (go) Launch(asking);
+        StopAsking();
+    }
+
     void Unblock() {
+        asking.clear();
         blockers.clear();
         if (!cursorHolders.empty()) game::ReturnCursor(cursorWasLocked);
         cursorHolders.clear();
@@ -2339,6 +2712,7 @@ namespace api {
 
     void Maintain(double dt) {
         if (!gods.empty()) game::RestoreHealth();
+        if (playersShown >= 0) game::ShowPlayerCount(playersShown);
         keepClock += dt;
         if (keepClock < KeepSeconds) return;
         keepClock = 0;

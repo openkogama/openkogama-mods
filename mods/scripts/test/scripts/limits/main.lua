@@ -10,4 +10,8 @@ assert(build.materials(true) == true and build.muzzle(true) == true and build.fa
 assert(player.god() == false and player.god(true) == true and player.god() == true)
 assert(player.teleport(1, 2, 3) == false)
 assert(not pcall(player.teleport, 1, 2) and not pcall(player.teleport, 1, 2, 0 / 0))
+assert(player.shift(0, 1, 0) == false)
+assert(not pcall(player.shift, 1, 2) and not pcall(player.shift, 1, 0 / 0, 1))
+assert(camera.ignore(5) == nil and camera.ignore(5, false) == nil and camera.ignore(false) == nil)
+assert(not pcall(camera.ignore, 0) and not pcall(camera.ignore, 1.5) and not pcall(camera.ignore, "ship"))
 print("limits ok")

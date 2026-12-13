@@ -10,6 +10,9 @@
 #include "render.h"
 #include "runtime.h"
 #include "video.h"
+#include "sound.h"
+#include "chat.h"
+#include "profile.h"
 #include <windows.h>
 #include <chrono>
 #include <cstdio>
@@ -80,12 +83,14 @@ namespace {
         api::HoldCursor();
         if (api::Blocking()) game::SuppressInput();
         video::Tick();
+        sound::Tick();
         images::Sweep();
         render::Frame();
     }
 
     void OnLateFrame(ok_call*, void*) {
         if (!started) return;
+        game::ApplyPlaced();
         api::HoldCursor();
         tools::Apply();
         overhead::Apply();
@@ -93,6 +98,7 @@ namespace {
 
     void OnLoading(ok_call*, void*) {
         reloading = true;
+        game::ForgetPlaced();
         api::Unblock();
         overhead::Clear();
         video::Hide();
@@ -117,6 +123,7 @@ namespace {
         if (!started) return;
         render::Stop();
         runtime::Close();
+        sound::Close();
     }
 
     int Start(const OkMod* api) {
@@ -124,6 +131,9 @@ namespace {
         game::Attach(api);
         overhead::Attach(api);
         video::Attach(api);
+        sound::Attach(api);
+        chat::Attach(api);
+        profile::Attach(api);
         build::Attach(api);
         tools::Attach(api);
         editor::Attach(api);

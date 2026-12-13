@@ -8,6 +8,7 @@
 #include <cstring>
 #include <ctime>
 #include <optional>
+#include <set>
 
 namespace tools {
     namespace {
@@ -21,6 +22,7 @@ namespace tools {
         std::optional<float> fov;
         std::optional<float> distance;
         std::optional<std::pair<float, float>> aim;
+        std::set<int> ignored;
         bool aimRemembered = false;
         float rememberedHeight = 1.5f;
         float rememberedOffset[3] = {0, 2.5f, 0};
@@ -171,6 +173,27 @@ namespace tools {
             std::memcpy(offset, rememberedOffset, sizeof(rememberedOffset));
         }
 
+        ok_object IgnoredIds(ok_object camera) { return camera ? api->field_obj(camera, "PlaymodeCamera", "ignoreAvatarId") : 0; }
+
+        void KeepIgnored() {
+            if (ignored.empty()) return;
+            ok_object set = IgnoredIds(ThirdPersonCamera());
+            if (!set) return;
+            for (int id : ignored) {
+                int64_t argument = id;
+                api->invoke(set, nullptr, "Add", 1, &argument, "i", 'i');
+            }
+        }
+
+        void Unignore(int id) {
+            ok_object camera = api ? ThirdPersonCamera() : 0;
+            ok_object set = IgnoredIds(camera);
+            ok_object avatar = camera ? api->field_obj(camera, "PlaymodeCamera", "avatarLocal") : 0;
+            if (!set || (avatar && (int)api->field_num(avatar, nullptr, "id", -1) == id)) return;
+            int64_t argument = id;
+            api->invoke(set, nullptr, "Remove", 1, &argument, "i", 'i');
+        }
+
         float* OrbitAngles() {
             ok_object camera = ThirdPersonCamera();
             ok_object target = camera ? api->field_obj(camera, "PlaymodeCamera", "targetRot") : 0;
@@ -281,6 +304,7 @@ namespace tools {
         KeepFov();
         KeepDistance();
         KeepAim();
+        KeepIgnored();
         KeepFog();
         KeepAntiAfk();
         if (crosshair) game::TintCrosshair(crosshairColor);
@@ -300,6 +324,10 @@ namespace tools {
                 RestoreFogDensity();
                 if (ok_object themed = ThemeSkybox()) SetFlag(themed, "ThemeSkybox", "set_FogEnabled", true);
             }
+        }
+        else if (setting == "ignore") {
+            for (int id : ignored) Unignore(id);
+            ignored.clear();
         }
         else if (setting == "antiafk") antiAfk = false;
         else if (setting == "crosshair") crosshair = false;
@@ -411,6 +439,14 @@ namespace tools {
     void HoldAim(float height, float side) {
         aim = std::make_pair(height, side);
         if (api) KeepAim();
+    }
+
+    void Ignore(int id, bool on) {
+        if (on) {
+            ignored.insert(id);
+            if (api) KeepIgnored();
+        }
+        else if (ignored.erase(id)) Unignore(id);
     }
 
     bool Heading(float& yaw) {

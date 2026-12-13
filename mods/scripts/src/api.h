@@ -28,6 +28,10 @@ namespace api {
     double TakeWheel();
     bool Consumed(const std::string& name);
     void HoldCursor();
+    bool Asking();
+    void AskClick(float x, float y, bool down);
+    void AskCancel();
+    void Confirm();
     void Key(const std::string& name, bool down);
     void ReleaseKeys();
     bool God();

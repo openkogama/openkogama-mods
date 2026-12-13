@@ -397,38 +397,46 @@ public static class WorldSwitchFix
             if (image[at] == Call && tryReauth + (at - start) + 5 + BitConverter.ToInt32(image, at + 1) == request) sites.Add(at);
         if (sites.Count != 1) return false;
 
-        var code = new List<byte>();
         uint? windowMover = WindowMover(il2cpp);
-        if (windowMover is not null) code.AddRange(il2cpp.Is64Bit ? [0x31, 0xC0, Return] : [0x31, 0xC0, 0xC2, WindowMoverArguments * 4, 0x00]);
-        uint entry = cave + (uint)code.Count;
-        if (il2cpp.Is64Bit) code.AddRange([0x48, 0x83, 0xEC, 0x28]);
-        if (windowMover is uint slot) Point(code, cave, il2cpp.Is64Bit, slot, cave);
-        (uint? Target, int? Argument)[] optional =
-        [
-            (il2cpp.Find("UpdateController", "Clear", 0), 0),
-            (il2cpp.Find("AsyncWWWManager", "Reset", 0), 0),
-            (il2cpp.FindEngine("UnityEngine.Cursor", "set_lockState", 1), CursorUnlocked),
-            (il2cpp.FindEngine("UnityEngine.Cursor", "set_visible", 1), 1),
-        ];
-        (uint Target, int? Argument)[] calls =
-        [
-            (instance, 0),
-            (gameObject, null),
-            (destroy, null),
-            (cleanup, 0),
-            .. optional.Where(call => call.Target is not null).Select(call => (call.Target!.Value, call.Argument)),
-            (unload, 0),
-        ];
-        foreach ((uint target, int? argument) in calls)
+        uint? materials = il2cpp.Find("MVMaterialRepository", "Reset", 0);
+        uint entry = cave + (windowMover is null ? 0u : il2cpp.Is64Bit ? 3u : 5u);
+        List<byte> Emit(bool resetMaterials)
         {
-            if (il2cpp.Is64Bit) code.AddRange(argument switch { null => [0x48, 0x89, 0xC1], 0 => [0x31, 0xC9], int value => [0xB9, .. BitConverter.GetBytes(value)] });
-            else code.AddRange(argument is int value ? [0x6A, 0x00, 0x6A, (byte)value] : [0x6A, 0x00, 0x50]);
-            code.AddRange(il2cpp.Is64Bit ? [0x31, 0xD2, Call] : [Call]);
-            code.AddRange(BitConverter.GetBytes((int)(target - (cave + code.Count + 4))));
-            if (!il2cpp.Is64Bit) code.AddRange([0x83, 0xC4, 0x08]);
+            var code = new List<byte>();
+            if (windowMover is not null) code.AddRange(il2cpp.Is64Bit ? [0x31, 0xC0, Return] : [0x31, 0xC0, 0xC2, WindowMoverArguments * 4, 0x00]);
+            if (il2cpp.Is64Bit) code.AddRange([0x48, 0x83, 0xEC, 0x28]);
+            if (windowMover is uint slot) Point(code, cave, il2cpp.Is64Bit, slot, cave);
+            (uint? Target, int? Argument)[] optional =
+            [
+                (il2cpp.Find("UpdateController", "Clear", 0), 0),
+                (il2cpp.Find("AsyncWWWManager", "Reset", 0), 0),
+                (resetMaterials ? materials : null, 0),
+                (il2cpp.FindEngine("UnityEngine.Cursor", "set_lockState", 1), CursorUnlocked),
+                (il2cpp.FindEngine("UnityEngine.Cursor", "set_visible", 1), 1),
+            ];
+            (uint Target, int? Argument)[] calls =
+            [
+                (instance, 0),
+                (gameObject, null),
+                (destroy, null),
+                (cleanup, 0),
+                .. optional.Where(call => call.Target is not null).Select(call => (call.Target!.Value, call.Argument)),
+                (unload, 0),
+            ];
+            foreach ((uint target, int? argument) in calls)
+            {
+                if (il2cpp.Is64Bit) code.AddRange(argument switch { null => [0x48, 0x89, 0xC1], 0 => [0x31, 0xC9], int value => [0xB9, .. BitConverter.GetBytes(value)] });
+                else code.AddRange(argument is int value ? [0x6A, 0x00, 0x6A, (byte)value] : [0x6A, 0x00, 0x50]);
+                code.AddRange(il2cpp.Is64Bit ? [0x31, 0xD2, Call] : [Call]);
+                code.AddRange(BitConverter.GetBytes((int)(target - (cave + code.Count + 4))));
+                if (!il2cpp.Is64Bit) code.AddRange([0x83, 0xC4, 0x08]);
+            }
+            if (il2cpp.Is64Bit) code.AddRange([0x48, 0x83, 0xC4, 0x28]);
+            code.Add(Return);
+            return code;
         }
-        if (il2cpp.Is64Bit) code.AddRange([0x48, 0x83, 0xC4, 0x28]);
-        code.Add(Return);
+        List<byte> code = Emit(materials is not null);
+        if (materials is not null && il2cpp.End(cave) - cave < code.Count) code = Emit(false);
         if (il2cpp.End(cave) - cave < code.Count) return false;
 
         List<(int At, uint Site, uint Stub)> resizes = [];

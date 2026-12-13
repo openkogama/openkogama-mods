@@ -3,11 +3,13 @@
 #include "frame.h"
 #include "images.h"
 #include "runtime.h"
+#include "sound.h"
 #include "textures.h"
 #include "imgui.h"
 #include <algorithm>
 #include <chrono>
 #include <cstdio>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <string>
@@ -54,6 +56,40 @@ namespace {
     void Expect(bool ok, const char* what) {
         std::printf("%s %s\n", ok ? "ok  " : "FAIL", what);
         if (!ok) failed++;
+    }
+
+    std::string Wave(int format, int channels, int rate, int bits, const std::string& samples, bool extensible = false) {
+        auto put = [](std::string& out, uint32_t value, int bytes) {
+            for (int i = 0; i < bytes; i++) out += (char)(value >> (8 * i) & 0xFF);
+        };
+        std::string fmt;
+        put(fmt, extensible ? 0xFFFE : format, 2);
+        put(fmt, channels, 2);
+        put(fmt, rate, 4);
+        put(fmt, rate * channels * bits / 8, 4);
+        put(fmt, channels * bits / 8, 2);
+        put(fmt, bits, 2);
+        if (extensible) {
+            put(fmt, 22, 2);
+            put(fmt, bits, 2);
+            put(fmt, 0, 4);
+            put(fmt, format, 2);
+            fmt += std::string(14, '\0');
+        }
+        std::string body = "WAVE";
+        body += "LIST";
+        put(body, 3, 4);
+        body += "abc";
+        body += '\0';
+        body += "fmt ";
+        put(body, (uint32_t)fmt.size(), 4);
+        body += fmt;
+        body += "data";
+        put(body, (uint32_t)samples.size(), 4);
+        body += samples;
+        std::string out = "RIFF";
+        put(out, (uint32_t)body.size(), 4);
+        return out + body;
     }
 
     void Write(const fs::path& path, const std::string& text) {
@@ -151,6 +187,26 @@ int main(int argc, char** argv) {
     Expect(result.vertices > 0, "the hud produces geometry");
     Expect(Logged("hud", "styles ok"), "styles take imgui's names and refuse the rest");
     Expect(Logged("hud", "hud without a game"), "hud answers nothing without a game and refuses bad names");
+    Expect(Logged("hud", "sound without a game"), "sound.play answers false without a game and refuses files outside the script folder");
+    {
+        sound::Clip mono, stereo, floats, wide;
+        std::string half = std::string("\x00\x40\x00\xC0", 4);
+        float one = 1, minus = -0.25f;
+        std::string pair(8, '\0');
+        std::memcpy(pair.data(), &one, 4);
+        std::memcpy(pair.data() + 4, &minus, 4);
+        bool decoded = sound::Decode(Wave(1, 1, 22050, 16, half), mono) && mono.channels == 1 && mono.rate == 22050
+            && mono.samples.size() == 2 && mono.samples[0] == 0.5f && mono.samples[1] == -0.5f
+            && sound::Decode(Wave(1, 2, 48000, 24, std::string("\x00\x00\x40\x00\x00\xC0", 6)), stereo) && stereo.channels == 2
+            && stereo.samples.size() == 2 && stereo.samples[0] == 0.5f && stereo.samples[1] == -0.5f
+            && sound::Decode(Wave(3, 2, 44100, 32, pair), floats) && floats.samples.size() == 2 && floats.samples[0] == 1 && floats.samples[1] == -0.25f
+            && sound::Decode(Wave(1, 1, 8000, 8, std::string("\x80\xC0", 2), true), wide) && wide.samples.size() == 2 && wide.samples[0] == 0 && wide.samples[1] == 0.5f;
+        sound::Clip refused;
+        bool rejected = !sound::Decode("RIFF", refused) && !sound::Decode(Wave(2, 1, 22050, 16, half), refused)
+            && !sound::Decode(Wave(1, 3, 22050, 16, std::string(6, '\0')), refused) && !sound::Decode(Wave(1, 1, 4000, 16, half), refused)
+            && !sound::Decode(Wave(1, 1, 22050, 16, ""), refused) && !sound::Decode(Wave(1, 1, 22050, 16, half).substr(0, 40), refused);
+        Expect(decoded && rejected, "WAV files decode to float samples of 8, 16, 24 and 32 bits and anything else is refused");
+    }
     Expect(api::Blocking(), "a script can keep the game's input to itself");
     Expect(Logged("hud", "wheel 2.0 2.0"), "the mouse wheel reaches scripts as one delta a frame");
     Expect(api::Consumed("F9") && !api::Consumed("F4"), "scripts take keys from the game and give them back");

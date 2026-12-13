@@ -12,6 +12,7 @@
 #include <d3dcompiler.h>
 #include <dxgi1_2.h>
 #include <atomic>
+#include <cctype>
 #include <cstddef>
 #include <cstdio>
 #include <cstring>
@@ -103,6 +104,8 @@ namespace render {
         bool shown = false;
         bool active = false;
         std::atomic<bool> quitting{false};
+        std::atomic<bool> pressed[3]{};
+        std::atomic<LPARAM> pressedAt[3]{};
 
         std::mutex exchange;
         std::unique_ptr<frame::Frame> pending;
@@ -211,6 +214,18 @@ namespace render {
             }
         }
 
+        int Button(UINT message, bool& down) {
+            switch (message) {
+                case WM_LBUTTONDOWN: case WM_LBUTTONDBLCLK: down = true; return 0;
+                case WM_LBUTTONUP: down = false; return 0;
+                case WM_RBUTTONDOWN: case WM_RBUTTONDBLCLK: down = true; return 1;
+                case WM_RBUTTONUP: down = false; return 1;
+                case WM_MBUTTONDOWN: case WM_MBUTTONDBLCLK: down = true; return 2;
+                case WM_MBUTTONUP: down = false; return 2;
+                default: return -1;
+            }
+        }
+
         bool Eaten(UINT message, WPARAM wParam, LPARAM lParam) {
             if ((message == WM_SYSKEYDOWN || message == WM_SYSKEYUP) && (lParam & (1 << 29))) {
                 if (message == WM_SYSKEYDOWN) eatCharacter = false;
@@ -225,6 +240,9 @@ namespace render {
                 return eat;
             }
             else name = ButtonName(message);
+            bool down = false;
+            int button = Button(message, down);
+            if (button >= 0 && !down && pressed[button]) return false;
             bool eaten = name && api::Consumed(name);
             if (message == WM_KEYDOWN || message == WM_SYSKEYDOWN) eatCharacter = eaten;
             return eaten;
@@ -258,6 +276,17 @@ namespace render {
                 ImGui_ImplWin32_WndProcHandler(hwnd, message, wParam, lParam);
                 ImGuiIO& io = ImGui::GetIO();
                 bool typing = shown && io.WantTextInput;
+                bool button = message >= WM_LBUTTONDOWN && message <= WM_MOUSELAST && message != WM_MOUSEWHEEL && message != WM_MOUSEHWHEEL;
+                if (api::Asking() && message == WM_KEYDOWN && wParam == VK_ESCAPE) {
+                    api::AskCancel();
+                    return 0;
+                }
+                if (api::Asking() && button) {
+                    bool down = false;
+                    int which = Button(message, down);
+                    if (which == 0) api::AskClick((float)(short)LOWORD(lParam), (float)(short)HIWORD(lParam), down);
+                    if (down || which < 0 || !pressed[which]) return 0;
+                }
                 if (!typing) Keys(message, wParam);
                 if (shown) {
                     bool mouse = message >= WM_MOUSEFIRST && message <= WM_MOUSELAST && message != WM_MOUSEMOVE;
@@ -267,6 +296,12 @@ namespace render {
                 if (Eaten(message, wParam, lParam)) return 0;
                 if (api::Blocking() && Withheld(message, wParam, lParam))
                     return message == WM_INPUT ? DefWindowProcW(hwnd, message, wParam, lParam) : 0;
+            }
+            bool down = false;
+            int button = Button(message, down);
+            if (button >= 0) {
+                pressed[button] = down;
+                pressedAt[button] = lParam;
             }
             return CallWindowProcW(previous, hwnd, message, wParam, lParam);
         }
@@ -748,6 +783,7 @@ namespace render {
         ImGui_ImplWin32_NewFrame();
         ImGui::NewFrame();
         runtime::Draw();
+        api::Confirm();
         ImGui::Render();
         Submit(frame::Build(ImGui::GetDrawData()));
         shown = true;
@@ -759,5 +795,18 @@ namespace render {
         Put(presentTable, PresentSlot, present);
         Put(present1Table, Present1Slot, present1);
         paint9::Unhook();
+    }
+
+    bool Release(const char* name) {
+        static const char* names[] = {"mouseleft", "mouseright", "mousemiddle"};
+        static const UINT ups[] = {WM_LBUTTONUP, WM_RBUTTONUP, WM_MBUTTONUP};
+        std::string key = name ? name : "";
+        for (char& c : key) c = (char)std::tolower((unsigned char)c);
+        for (int i = 0; i < 3; i++) {
+            if (key != names[i]) continue;
+            if (!pressed[i] || !window) return false;
+            return PostMessageW(window, ups[i], 0, pressedAt[i]) != 0;
+        }
+        return false;
     }
 }

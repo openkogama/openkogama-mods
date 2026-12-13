@@ -18,7 +18,7 @@ public static class UseIconFix
     public static bool Apply(Il2Cpp il2cpp, Action<string> log)
     {
         if (!il2cpp.Is64Bit) return false;
-        bool applied = Hide(il2cpp, log);
+        bool applied = Hide(il2cpp, log) | Lod(il2cpp, log);
         HashSet<uint> taken = [];
         foreach ((string type, string method, int parameters) in Guarded)
             applied |= Guard(il2cpp, type, method, parameters, taken, log);
@@ -100,6 +100,45 @@ public static class UseIconFix
         il2cpp.Unrelocate(rva, Room);
         code.CopyTo(image, at);
         image.AsSpan(at + code.Count, Room - code.Count).Fill(Padding);
+        return true;
+    }
+
+    static bool Lod(Il2Cpp il2cpp, Action<string> log)
+    {
+        if (il2cpp.Find("MVCubeModelInstance", "SetLod", 1) is not uint rva || il2cpp.Shared(rva)) return false;
+        byte[] image = il2cpp.Binary;
+        int start = il2cpp.Offset(rva);
+        int end = start + (int)(il2cpp.End(rva) - rva);
+        int? Only(byte[] pattern)
+        {
+            int? found = null;
+            for (int at = start; at + pattern.Length <= end; at++)
+            {
+                if (!image.AsSpan(at, pattern.Length).SequenceEqual(pattern)) continue;
+                if (found is not null) return null;
+                found = at;
+            }
+            return found;
+        }
+        int? renderer = Only([0x48, 0x8B, 0x78, 0x38, 0x48, 0x85, 0xFF, 0x0F, 0x84]);
+        int? native = Only([0x48, 0x8B, 0x5F, 0x10, 0x48, 0x85, 0xDB, 0x0F, 0x84]);
+        int? back = Only([0x40, 0x0F, 0xB6, 0xD6, 0x48, 0x8B, 0xCB, 0xFF, 0xD0, 0xE9]);
+        if (renderer is not int first || native is not int second || back is not int loop)
+        {
+            log($"{Fixes.UseIcon}: MVCubeModelInstance.SetLod does not look like the one this fix knows, left as it is");
+            return false;
+        }
+        int head = loop + 14 + BitConverter.ToInt32(image, loop + 10);
+        if (head <= start || head >= first)
+        {
+            log($"{Fixes.UseIcon}: MVCubeModelInstance.SetLod does not loop the way this fix knows, left as it is");
+            return false;
+        }
+        foreach (int at in new[] { first + 9, second + 9 })
+        {
+            BitConverter.TryWriteBytes(image.AsSpan(at), head - (at + 4));
+            il2cpp.Unrelocate(rva + (uint)(at - start), 4);
+        }
         return true;
     }
 

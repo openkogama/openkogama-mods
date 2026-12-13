@@ -10,6 +10,8 @@ namespace game {
     void Attach(const OkMod* host);
     bool PlayerPosition(float* value);
     bool PlayerHealth(float& health, float& most);
+    bool PlayerAmmo(int& count, int& item);
+    bool PlayerVehicle(float* value);
     std::string PlayerName();
     bool CameraPosition(float* value);
     bool CameraForward(float* value);
@@ -37,6 +39,7 @@ namespace game {
     bool Muted();
     void SetMuted(bool on);
     bool Texts(const std::string& element, std::vector<std::string>& texts);
+    bool Fills(const std::string& element, std::vector<double>& fills);
     bool Children(const std::string& element, std::vector<std::string>& names);
     bool CursorLocked();
     bool LockCursor(bool on);
@@ -48,6 +51,14 @@ namespace game {
     bool RestoreHealth();
     bool SetPlayerPosition(const float* value);
     bool PlacePlayer(const float* value, float yaw);
+    bool ShiftPlayer(const float* offset);
+    bool ObjectTransform(int id, float* position, float* rotation);
+    void PlaceObject(int id, const float* position, const float* rotation);
+    bool PlacedFrom(int id, float* position, float* rotation);
+    void ApplyPlaced();
+    void ForgetPlaced();
+    void ShowPlayerCount(int count);
+    void RecountPlayers();
     bool TintCrosshair(const float* rgba);
     ok_object CrosshairImage();
     std::vector<ok_object> FindAll(const std::string& qualifiedType);

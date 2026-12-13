@@ -43,9 +43,15 @@ namespace overhead {
         ok_object Handler(ok_object manager, int id) {
             int64_t arg = id;
             ok_object client = (ok_object)api->invoke(manager, "MVWorldObjectClientManager", "GetWorldObjectClient", 1, &arg, "i", 'o');
-            if (!client || !api->is_a(client, "MVAvatarRemote")) return 0;
-            ok_object avatar = api->field_obj(client, "MVAvatar", "avatar");
-            ok_object handler = avatar ? api->field_obj(avatar, "Avatar", "avatarUIHandler") : 0;
+            if (!client) return 0;
+            ok_object handler = 0;
+            if (api->is_a(client, "MVAvatarRemote")) {
+                ok_object avatar = api->field_obj(client, "MVAvatar", "avatar");
+                handler = avatar ? api->field_obj(avatar, "Avatar", "avatarUIHandler") : 0;
+            } else if (api->is_a(client, "MVBuildModeAvatarRemote")) {
+                ok_object remote = api->field_obj(client, "MVBuildModeAvatarRemote", "avatarRemoteBuildMode");
+                handler = remote ? api->field_obj(remote, "AvatarRemoteBuildMode", "avatarUIHandlerRemote") : 0;
+            }
             return handler && api->is_a(handler, "AvatarUIHandlerRemote") ? handler : 0;
         }
 

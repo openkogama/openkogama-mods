@@ -281,7 +281,7 @@ namespace remote {
             if (path.back() == '/') return false;
             std::string kind = fs::u8path(path).extension().u8string();
             for (char& c : kind) c = (char)std::tolower((unsigned char)c);
-            return kind == ".lua" || kind == ".png" || kind == ".jpg" || kind == ".jpeg" || kind == ".json" || kind == ".txt";
+            return kind == ".lua" || kind == ".png" || kind == ".jpg" || kind == ".jpeg" || kind == ".json" || kind == ".txt" || kind == ".wav";
         }
 
         bool Hash(const std::string& hash) {

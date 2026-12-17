@@ -138,7 +138,50 @@ namespace remote {
             return place;
         }
 
+        struct Link {
+            std::wstring host;
+            INTERNET_PORT port = 0;
+            HINTERNET session = nullptr;
+            HINTERNET connection = nullptr;
+
+            void Close() {
+                if (connection) WinHttpCloseHandle(connection);
+                if (session) WinHttpCloseHandle(session);
+                connection = session = nullptr;
+            }
+
+            bool Open(const wchar_t* name, INTERNET_PORT number) {
+                if (connection && host == name && port == number) return true;
+                Close();
+                const bool loopback = !_wcsicmp(name, L"127.0.0.1") || !_wcsicmp(name, L"localhost");
+                session = WinHttpOpen(L"OpenKogama scripts", loopback ? WINHTTP_ACCESS_TYPE_NO_PROXY : WINHTTP_ACCESS_TYPE_DEFAULT_PROXY, WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
+                connection = session ? WinHttpConnect(session, name, number, 0) : nullptr;
+                host = name;
+                port = number;
+                return connection != nullptr;
+            }
+
+            ~Link() { Close(); }
+        };
+
+        HINTERNET Answered(Link& link, const wchar_t* host, const URL_COMPONENTS& parts, const wchar_t* method, const std::string& payload, int timeout, DWORD& error) {
+            error = ERROR_WINHTTP_CANNOT_CONNECT;
+            HINTERNET request = link.Open(host, parts.nPort) ? WinHttpOpenRequest(link.connection, method, parts.lpszUrlPath, nullptr, WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES,
+                parts.nScheme == INTERNET_SCHEME_HTTPS ? WINHTTP_FLAG_SECURE : 0) : nullptr;
+            if (!request) return nullptr;
+            WinHttpSetTimeouts(request, 5000, 5000, 5000, timeout);
+            DWORD redirects = WINHTTP_OPTION_REDIRECT_POLICY_NEVER;
+            WinHttpSetOption(request, WINHTTP_OPTION_REDIRECT_POLICY, &redirects, sizeof(redirects));
+            if (WinHttpSendRequest(request, payload.empty() ? WINHTTP_NO_ADDITIONAL_HEADERS : L"Content-Type: text/plain; charset=utf-8", payload.empty() ? 0 : (DWORD)-1L,
+                    payload.empty() ? WINHTTP_NO_REQUEST_DATA : (LPVOID)payload.data(), (DWORD)payload.size(), (DWORD)payload.size(), 0)
+                && WinHttpReceiveResponse(request, nullptr)) return request;
+            error = GetLastError();
+            WinHttpCloseHandle(request);
+            return nullptr;
+        }
+
         bool Request(const wchar_t* method, const std::string& path, const std::string& payload, std::string& body, size_t limit, int timeout) {
+            static thread_local Link link;
             std::wstring url = Wide(root + path);
             wchar_t host[256] = L"", resource[2048] = L"";
             URL_COMPONENTS parts = {sizeof(parts)};
@@ -147,20 +190,20 @@ namespace remote {
             parts.lpszUrlPath = resource;
             parts.dwUrlPathLength = 2048;
             if (!WinHttpCrackUrl(url.c_str(), 0, 0, &parts)) return false;
-            const bool loopback = !_wcsicmp(host, L"127.0.0.1") || !_wcsicmp(host, L"localhost");
-            HINTERNET session = WinHttpOpen(L"OpenKogama scripts", loopback ? WINHTTP_ACCESS_TYPE_NO_PROXY : WINHTTP_ACCESS_TYPE_DEFAULT_PROXY, WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
-            if (!session) return false;
-            WinHttpSetTimeouts(session, 5000, 5000, 5000, timeout);
-            HINTERNET connection = WinHttpConnect(session, host, parts.nPort, 0);
-            HINTERNET request = connection ? WinHttpOpenRequest(connection, method, resource, nullptr, WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES,
-                parts.nScheme == INTERNET_SCHEME_HTTPS ? WINHTTP_FLAG_SECURE : 0) : nullptr;
-            DWORD redirects = WINHTTP_OPTION_REDIRECT_POLICY_NEVER;
-            if (request) WinHttpSetOption(request, WINHTTP_OPTION_REDIRECT_POLICY, &redirects, sizeof(redirects));
+            const bool reused = link.connection != nullptr;
+            DWORD error = 0;
+            HINTERNET request = Answered(link, host, parts, method, payload, timeout, error);
+            if (!request) {
+                link.Close();
+                if (!reused || error != ERROR_WINHTTP_CONNECTION_ERROR) return false;
+                request = Answered(link, host, parts, method, payload, timeout, error);
+                if (!request) {
+                    link.Close();
+                    return false;
+                }
+            }
             DWORD status = 0, size = sizeof(status);
-            bool ok = request && WinHttpSendRequest(request, payload.empty() ? WINHTTP_NO_ADDITIONAL_HEADERS : L"Content-Type: text/plain; charset=utf-8", payload.empty() ? 0 : (DWORD)-1L,
-                    payload.empty() ? WINHTTP_NO_REQUEST_DATA : (LPVOID)payload.data(), (DWORD)payload.size(), (DWORD)payload.size(), 0)
-                && WinHttpReceiveResponse(request, nullptr)
-                && WinHttpQueryHeaders(request, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_HEADER_NAME_BY_INDEX, &status, &size, WINHTTP_NO_HEADER_INDEX)
+            bool ok = WinHttpQueryHeaders(request, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_HEADER_NAME_BY_INDEX, &status, &size, WINHTTP_NO_HEADER_INDEX)
                 && (status == 200 || status == 204);
             body.clear();
             while (ok) {
@@ -171,9 +214,7 @@ namespace remote {
                 else if (body.size() + read > limit) ok = false;
                 else body.append(buffer, read);
             }
-            if (request) WinHttpCloseHandle(request);
-            if (connection) WinHttpCloseHandle(connection);
-            WinHttpCloseHandle(session);
+            WinHttpCloseHandle(request);
             return ok;
         }
 

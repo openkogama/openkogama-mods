@@ -17,13 +17,15 @@ namespace game {
         ok_object Call(ok_object self, const char* type, const char* method) {
             return self ? (ok_object)api->invoke(self, type, method, 0, nullptr, "", 'o') : 0;
         }
+    }
 
-        ok_object Controller(const char* method) {
-            for (const char* type : {"MVGameControllerBase", "MVGameController"})
-                if (ok_object result = api->call_static_obj(type, method)) return result;
-            return 0;
-        }
+    ok_object Controller(const char* method) {
+        for (const char* type : {"MVGameControllerBase", "MVGameController"})
+            if (ok_object result = api->call_static_obj(type, method)) return result;
+        return 0;
+    }
 
+    namespace {
         bool Vector(ok_object boxed, float* value) {
             ok_vec3 vector{0, 0, 0};
             if (!boxed || !api->unbox(boxed, &vector, sizeof(vector))) return false;
@@ -207,8 +209,11 @@ namespace game {
             return {};
         }
 
-        int Id(ok_object object) { return (int)api->invoke(object, "UnityEngine.Object", "GetInstanceID", 0, nullptr, "", 'i'); }
+    }
 
+    int Id(ok_object object) { return (int)api->invoke(object, "UnityEngine.Object", "GetInstanceID", 0, nullptr, "", 'i'); }
+
+    namespace {
         bool Active(ok_object object) { return (api->invoke(object, "UnityEngine.GameObject", "get_activeSelf", 0, nullptr, "", 'i') & 0xFF) != 0; }
 
         void SetActive(ok_object object, bool active) {
@@ -737,11 +742,216 @@ namespace game {
         return turn && api->unbox(turn, rotation, 4 * sizeof(float));
     }
 
+    bool Alive(ok_object object) { return Native(object) != nullptr; }
+
+    ok_object Avatar() { return api ? LocalAvatar() : 0; }
+
+    ok_object Object(int id) {
+        ok_object manager = api && id > 0 ? Controller("get_WOCM") : 0;
+        int64_t argument = id;
+        return manager ? (ok_object)api->invoke(manager, "MVWorldObjectClientManager", "GetWorldObjectClient", 1, &argument, "i", 'o') : 0;
+    }
+
+    ok_object ById(int instance) {
+        int64_t argument = instance;
+        return api && instance ? (ok_object)api->invoke(0, "UnityEngine.Object", "FindObjectFromInstanceID", 1, &argument, "i", 'o') : 0;
+    }
+
+    ok_object TypeOf(const std::string& qualified) { return api ? SystemType(qualified) : 0; }
+
+    namespace {
+        ok_object Hands() {
+            ok_object avatar = LocalAvatar();
+            ok_object hands = avatar ? api->field_obj(avatar, "MVAvatarLocal", "avatarEquipable") : 0;
+            return Alive(hands) ? hands : 0;
+        }
+    }
+
+    bool HoldPickup(int id) {
+        ok_object pickup = Object(id);
+        ok_object hands = pickup && api->is_a(pickup, "MVPickupItemBase") ? Hands() : 0;
+        ok_object data = hands ? Call(pickup, "MVPickupItemBase", "get_ItemData") : 0;
+        if (!data) return false;
+        int64_t arguments[] = {
+            api->invoke(pickup, "MVPickupItemBase", "get_Type", 0, nullptr, "", 'i'), 0, (int64_t)data,
+            api->invoke(pickup, "MVPickupItemBase", "get_VariantID", 0, nullptr, "", 'i'),
+        };
+        return (api->invoke(hands, "AvatarEquipable", "Equip", 4, arguments, "iioi", 'i') & 0xFF) != 0;
+    }
+
+    bool HoldNothing() {
+        ok_object hands = api ? Hands() : 0;
+        if (!hands) return false;
+        api->invoke(hands, "AvatarEquipable", "Unequip", 0, nullptr, "", 'v');
+        return true;
+    }
+
+    namespace {
+        bool hidingUse = false;
+        float useScale[3] = {1, 1, 1};
+
+        ok_object UseIcon() {
+            ok_object ui = Controller("get_PlayModeUI");
+            ok_object inside = ui && api->is_a(ui, "DesktopPlayModeController") ? api->field_obj(ui, "DesktopPlayModeController", "inGameController") : 0;
+            ok_object icon = Alive(inside) ? api->field_obj(inside, "DesktopInGameGUIController", "use") : 0;
+            return Alive(icon) && api->is_a(icon, "ShowUse3D") ? icon : 0;
+        }
+
+        bool Lit(ok_object icon, const char* field) {
+            ok_object object = api->field_obj(icon, "ShowUse3D", field);
+            return Alive(object) && Active(object);
+        }
+
+        void TuckUse() {
+            ok_object object = Call(UseIcon(), "UnityEngine.Component", "get_gameObject");
+            float scale[3];
+            if (!object || !Scale(object, scale)) return;
+            static const float Zero[3] = {0, 0, 0};
+            if (hidingUse && !Flat(scale)) {
+                std::memcpy(useScale, scale, sizeof(scale));
+                SetScale(object, Zero);
+            }
+            else if (!hidingUse && Flat(scale)) SetScale(object, useScale);
+        }
+    }
+
+    bool Use(int& id, bool& affordable) {
+        ok_object icon = api ? UseIcon() : 0;
+        if (!icon) return false;
+        affordable = Lit(icon, "canAfford");
+        if (!affordable && !Lit(icon, "canNotAfford")) return false;
+        ok_object avatar = LocalAvatar();
+        ok_object handler = avatar ? api->field_obj(avatar, "MVAvatarLocal", "useInteractorHandler") : 0;
+        ok_object list = Alive(handler) ? Call(handler, "UseInteractorHandler", "SortByDistance") : 0;
+        if (!list || api->invoke(list, nullptr, "get_Count", 0, nullptr, "", 'i') < 1) return false;
+        int64_t first = 0;
+        ok_object nearest = (ok_object)api->invoke(list, nullptr, "get_Item", 1, &first, "i", 'o');
+        if (!nearest) return false;
+        id = (int)api->invoke(nearest, "UseInteractor", "get_WoOwnerID", 0, nullptr, "", 'i');
+        return true;
+    }
+
+    void HideUse(bool on) {
+        if (hidingUse == on) return;
+        hidingUse = on;
+        if (api) TuckUse();
+    }
+
+    namespace {
+        int rideOn = 0;
+        float ridePlace[3] = {0, 0, 0};
+        float rideYaw = 0;
+
+        ok_object Walker() {
+            ok_object body = PlayerBody();
+            ok_object motor = body && api->is_a(body, "MVAvatarLocal") ? Call(body, "MVAvatarLocal", "get_AvatarMotor") : 0;
+            return Alive(motor) ? motor : 0;
+        }
+
+        void Turn(const float* q, const float* p, float* out) {
+            float t[3] = {2 * (q[1] * p[2] - q[2] * p[1]), 2 * (q[2] * p[0] - q[0] * p[2]), 2 * (q[0] * p[1] - q[1] * p[0])};
+            out[0] = p[0] + q[3] * t[0] + q[1] * t[2] - q[2] * t[1];
+            out[1] = p[1] + q[3] * t[1] + q[2] * t[0] - q[0] * t[2];
+            out[2] = p[2] + q[3] * t[2] + q[0] * t[1] - q[1] * t[0];
+        }
+
+        void MoveCamera(const float* offset) {
+            ok_object camera = Call(Controller("get_MainCameraManager"), "MainCameraManager", "get_ProtectedTransform");
+            float at[3];
+            if (!camera || !Vector(Call(camera, "ProtectedTransform", "get_position"), at)) return;
+            ok_vec3 moved{at[0] + offset[0], at[1] + offset[1], at[2] + offset[2]};
+            int64_t argument = Pointer(&moved);
+            api->invoke(camera, "ProtectedTransform", "set_position", 1, &argument, "p", 'v');
+        }
+
+        void LockWalk(bool on) {
+            ok_object motor = Walker();
+            if (!motor) return;
+            int64_t value = !on;
+            api->invoke(motor, "UnityEngine.Behaviour", "set_enabled", 1, &value, "i", 'v');
+            value = on;
+            api->invoke(motor, "AvatarMotor", "set_IsMovementLocked", 1, &value, "i", 'v');
+            if (float* speed = static_cast<float*>(api->field_ptr(motor, "AvatarMotor", "velocityPrevFrame"))) speed[0] = speed[1] = speed[2] = 0;
+        }
+
+        void Face(ok_object body, float yaw) {
+            ok_quat turn{0, std::sin(yaw / 2), 0, std::cos(yaw / 2)};
+            int64_t argument = Pointer(&turn);
+            ok_object smooth = api->field_obj(Walker(), "AvatarMotor", "smoothCharacterController");
+            ok_object walker = Call(Call(smooth, "SmoothCharacterController", "get_Controller"), "UnityEngine.Component", "get_transform");
+            if (walker) api->invoke(walker, "UnityEngine.Transform", "set_rotation", 1, &argument, "p", 'v');
+            api->invoke(body, "MVWorldObjectClient", "set_WorldRotation", 1, &argument, "p", 'v');
+        }
+    }
+
+    bool Ride(int id, const float* place, float yaw) {
+        if (!Object(id) || !Walker()) return false;
+        if (!rideOn) {
+            LockWalk(true);
+            int64_t idle = Pointer("Idle");
+            api->invoke(PlayerBody(), "MVAvatarLocal", "SetAnimation", 1, &idle, "s", 'v');
+        }
+        rideOn = id;
+        std::memcpy(ridePlace, place, sizeof(ridePlace));
+        rideYaw = yaw;
+        return true;
+    }
+
+    bool Riding(int& id) {
+        id = rideOn;
+        return rideOn != 0;
+    }
+
+    void LeaveRide() {
+        if (!rideOn) return;
+        rideOn = 0;
+        if (api) LockWalk(false);
+    }
+
+    void Carry(bool late) {
+        if (!api) return;
+        if (hidingUse) TuckUse();
+        if (!rideOn) return;
+        ok_object body = PlayerBody();
+        float at[3], q[4], now[3];
+        if (!ObjectTransform(rideOn, at, q) || !body || !Walker()) {
+            LeaveRide();
+            return;
+        }
+        LockWalk(true);
+        if (!Vector(Call(body, "MVWorldObjectClient", "get_WorldPosition"), now)) return;
+        float place[3];
+        Turn(q, ridePlace, place);
+        float offset[3] = {at[0] + place[0] - now[0], at[1] + place[1] - now[1], at[2] + place[2] - now[2]};
+        ShiftPlayer(offset);
+        ok_object smooth = api->field_obj(Walker(), "AvatarMotor", "smoothCharacterController");
+        if (Alive(smooth)) api->invoke(smooth, "SmoothCharacterController", "Reset", 0, nullptr, "", 'v');
+        if (late) MoveCamera(offset);
+        Face(body, std::atan2(2 * (q[0] * q[2] + q[3] * q[1]), 1 - 2 * (q[0] * q[0] + q[1] * q[1])) + rideYaw * 3.14159265f / 180);
+    }
+
     namespace {
         struct Pose {
             float position[3];
             float rotation[4];
+            int on = 0;
         };
+
+        bool Settle(Pose& pose) {
+            float at[3], q[4], place[3];
+            if (!ObjectTransform(pose.on, at, q)) return false;
+            Turn(q, pose.position, place);
+            for (int i = 0; i < 3; i++) pose.position[i] = at[i] + place[i];
+            const float* r = pose.rotation;
+            float turned[4] = {
+                q[3] * r[0] + q[0] * r[3] + q[1] * r[2] - q[2] * r[1],
+                q[3] * r[1] - q[0] * r[2] + q[1] * r[3] + q[2] * r[0],
+                q[3] * r[2] + q[0] * r[1] - q[1] * r[0] + q[2] * r[3],
+                q[3] * r[3] - q[0] * r[0] - q[1] * r[1] - q[2] * r[2],
+            };
+            std::memcpy(pose.rotation, turned, sizeof(turned));
+            return true;
+        }
 
         std::map<int, Pose> placing;
         std::map<int, Pose> placedFrom;
@@ -752,8 +962,9 @@ namespace game {
         }
     }
 
-    void PlaceObject(int id, const float* position, const float* rotation) {
+    void PlaceObject(int id, const float* position, const float* rotation, int on) {
         Pose& pose = placing[id];
+        pose.on = on;
         std::memcpy(pose.position, position, sizeof(pose.position));
         std::memcpy(pose.rotation, rotation, sizeof(pose.rotation));
     }
@@ -772,17 +983,17 @@ namespace game {
         placedFrom.clear();
         ok_object manager = api && !wanted.empty() ? Controller("get_WOCM") : 0;
         if (!manager) return;
-        for (const auto& [id, pose] : wanted) {
+        for (auto& [id, pose] : wanted) {
             int64_t argument = id;
             ok_object wo = (ok_object)api->invoke(manager, "MVWorldObjectClientManager", "GetWorldObjectClient", 1, &argument, "i", 'o');
             Pose before;
-            if (!wo || !ReadPose(wo, before)) continue;
+            if (!wo || !ReadPose(wo, before) || (pose.on && !Settle(pose))) continue;
             placedFrom[id] = before;
             ok_vec3 position{pose.position[0], pose.position[1], pose.position[2]};
             ok_quat rotation{pose.rotation[0], pose.rotation[1], pose.rotation[2], pose.rotation[3]};
             int64_t moved = Pointer(&position), turned = Pointer(&rotation);
-            api->invoke(wo, "MVWorldObjectClient", "set_Position", 1, &moved, "p", 'v');
-            api->invoke(wo, "MVWorldObjectClient", "set_Rotation", 1, &turned, "p", 'v');
+            api->invoke(wo, "MVWorldObjectClient", pose.on ? "set_WorldPosition" : "set_Position", 1, &moved, "p", 'v');
+            api->invoke(wo, "MVWorldObjectClient", pose.on ? "set_WorldRotation" : "set_Rotation", 1, &turned, "p", 'v');
         }
     }
 
@@ -795,8 +1006,6 @@ namespace game {
         std::vector<ok_object> countButtons;
         double countsFound = 0;
         constexpr double CountSearchSeconds = 1.0;
-
-        bool Alive(ok_object object) { return Native(object) != nullptr; }
 
         std::vector<ok_object>& CountButtons() {
             double now = std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();

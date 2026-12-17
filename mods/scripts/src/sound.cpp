@@ -18,6 +18,8 @@ namespace sound {
         constexpr uintmax_t FileLimit = 16u << 20;
         constexpr size_t SampleLimit = 8u << 20;
         constexpr size_t VoiceLimit = 32;
+        constexpr float FastestPitch = 4;
+        constexpr float SlowestPitch = 0.1f;
 
         using Create = HRESULT(WINAPI*)(IXAudio2**, UINT32, XAUDIO2_PROCESSOR);
 
@@ -25,6 +27,8 @@ namespace sound {
             std::string script;
             IXAudio2SourceVoice* voice = nullptr;
             std::shared_ptr<const Clip> clip;
+            std::string loop;
+            std::string file;
         };
 
         const OkMod* api = nullptr;
@@ -179,35 +183,65 @@ namespace sound {
 
     bool Valid(const std::string& file) { return Inside(file); }
 
-    bool Play(const std::string& script, const fs::path& root, const std::string& file, float volume) {
-        if (!Inside(file) || !Open() || voices.size() >= VoiceLimit) return false;
-        auto& files = clips[script];
-        auto known = files.find(file);
-        if (known == files.end()) known = files.emplace(file, Load(script, root / fs::u8path(file), file, Kept(files))).first;
-        std::shared_ptr<const Clip> clip = known->second;
-        if (!clip) return false;
-
-        WAVEFORMATEX format{};
-        format.wFormatTag = WAVE_FORMAT_IEEE_FLOAT;
-        format.nChannels = (WORD)clip->channels;
-        format.nSamplesPerSec = (DWORD)clip->rate;
-        format.wBitsPerSample = 32;
-        format.nBlockAlign = (WORD)(4 * clip->channels);
-        format.nAvgBytesPerSec = format.nSamplesPerSec * format.nBlockAlign;
-        IXAudio2SourceVoice* source = nullptr;
-        if (FAILED(engine->CreateSourceVoice(&source, &format)) || !source) return false;
-
-        XAUDIO2_BUFFER buffer{};
-        buffer.Flags = XAUDIO2_END_OF_STREAM;
-        buffer.AudioBytes = (UINT32)(clip->samples.size() * sizeof(float));
-        buffer.pAudioData = reinterpret_cast<const BYTE*>(clip->samples.data());
-        Level();
-        if (FAILED(source->SubmitSourceBuffer(&buffer)) || FAILED(source->SetVolume(std::clamp(volume, 0.0f, 1.0f))) || FAILED(source->Start())) {
-            source->DestroyVoice();
-            return false;
+    namespace {
+        std::vector<Voice>::iterator Looping(const std::string& script, const std::string& name) {
+            return std::find_if(voices.begin(), voices.end(), [&](const Voice& voice) { return voice.script == script && voice.loop == name; });
         }
-        voices.push_back({script, source, clip});
+
+        bool Start(const std::string& script, const fs::path& root, const std::string& file, float volume, float pitch, const std::string& loop) {
+            if (!Inside(file) || !Open() || voices.size() >= VoiceLimit) return false;
+            auto& files = clips[script];
+            auto known = files.find(file);
+            if (known == files.end()) known = files.emplace(file, Load(script, root / fs::u8path(file), file, Kept(files))).first;
+            std::shared_ptr<const Clip> clip = known->second;
+            if (!clip) return false;
+
+            WAVEFORMATEX format{};
+            format.wFormatTag = WAVE_FORMAT_IEEE_FLOAT;
+            format.nChannels = (WORD)clip->channels;
+            format.nSamplesPerSec = (DWORD)clip->rate;
+            format.wBitsPerSample = 32;
+            format.nBlockAlign = (WORD)(4 * clip->channels);
+            format.nAvgBytesPerSec = format.nSamplesPerSec * format.nBlockAlign;
+            IXAudio2SourceVoice* source = nullptr;
+            if (FAILED(engine->CreateSourceVoice(&source, &format, 0, FastestPitch)) || !source) return false;
+
+            XAUDIO2_BUFFER buffer{};
+            buffer.Flags = XAUDIO2_END_OF_STREAM;
+            buffer.AudioBytes = (UINT32)(clip->samples.size() * sizeof(float));
+            buffer.pAudioData = reinterpret_cast<const BYTE*>(clip->samples.data());
+            buffer.LoopCount = loop.empty() ? 0 : XAUDIO2_LOOP_INFINITE;
+            Level();
+            if (FAILED(source->SubmitSourceBuffer(&buffer)) || FAILED(source->SetVolume(std::clamp(volume, 0.0f, 1.0f)))
+                || FAILED(source->SetFrequencyRatio(std::clamp(pitch, SlowestPitch, FastestPitch))) || FAILED(source->Start())) {
+                source->DestroyVoice();
+                return false;
+            }
+            voices.push_back({script, source, clip, loop, file});
+            return true;
+        }
+    }
+
+    bool Play(const std::string& script, const fs::path& root, const std::string& file, float volume) {
+        return Start(script, root, file, volume, 1, {});
+    }
+
+    bool Loop(const std::string& script, const fs::path& root, const std::string& name, const std::string& file, float volume, float pitch) {
+        auto known = Looping(script, name);
+        if (known == voices.end() || known->file != file) {
+            EndLoop(script, name);
+            return Start(script, root, file, volume, pitch, name);
+        }
+        known->voice->SetVolume(std::clamp(volume, 0.0f, 1.0f));
+        known->voice->SetFrequencyRatio(std::clamp(pitch, SlowestPitch, FastestPitch));
         return true;
+    }
+
+    void EndLoop(const std::string& script, const std::string& name) {
+        auto known = Looping(script, name);
+        if (known == voices.end()) return;
+        Destroy(*known);
+        voices.erase(known);
     }
 
     void Stop(const std::string& script) {

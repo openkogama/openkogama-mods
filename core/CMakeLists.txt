@@ -111,6 +111,8 @@ add_library(scripts_core STATIC
     ${SCRIPTS}/src/textures.cpp
     ${SCRIPTS}/src/frame.cpp
     ${SCRIPTS}/src/overhead.cpp
+    ${SCRIPTS}/src/parts.cpp
+    ${SCRIPTS}/src/vehicles.cpp
     ${SCRIPTS}/src/video.cpp
     ${SCRIPTS}/src/sound.cpp
     ${SCRIPTS}/src/chat.cpp

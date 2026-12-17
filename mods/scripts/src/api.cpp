@@ -1,6 +1,7 @@
 #include "api.h"
 #include "runtime.h"
 #include "game.h"
+#include "parts.h"
 #include "render.h"
 #include "build.h"
 #include "tools.h"
@@ -8,6 +9,7 @@
 #include "files.h"
 #include "images.h"
 #include "frame.h"
+#include "vehicles.h"
 #include "video.h"
 #include "sound.h"
 #include "chat.h"
@@ -147,6 +149,8 @@ namespace api {
         std::map<std::string, std::set<std::string>> consumedBy;
         std::map<std::string, std::string> buildOwners;
         std::map<std::string, std::string> toolOwners;
+        std::string rider;
+        std::string useHider;
         std::map<std::string, std::string> editorOwners;
         std::map<std::string, std::string> flagOwners;
         const OkMod* host = nullptr;
@@ -840,12 +844,202 @@ namespace api {
                 bool finite = std::isfinite(length) && std::isfinite(position[0]) && std::isfinite(position[1]) && std::isfinite(position[2]);
                 if (!finite || length < 1e-6f) return luaL_error(L, "world.place needs a position and a rotation quaternion");
                 for (float& part : rotation) part /= length;
-                game::PlaceObject(id, position, rotation);
+                int on = lua_isnoneornil(L, 9) ? 0 : (int)luaL_checkinteger(L, 9);
+                luaL_argcheck(L, on >= 0 && on != id, 9, "not an object to stand on");
+                game::PlaceObject(id, position, rotation, on);
             }
             if (!known) return 0;
             for (float value : before) lua_pushnumber(L, value);
             for (float value : turned) lua_pushnumber(L, value);
             return 7;
+        }
+
+        bool No(lua_State* L, int at) { return lua_isboolean(L, at) && !lua_toboolean(L, at); }
+
+        float Finite(lua_State* L, int at) {
+            float value = (float)luaL_checknumber(L, at);
+            luaL_argcheck(L, std::isfinite(value) && std::fabs(value) <= 1e6f, at, "out of range");
+            return value;
+        }
+
+        int ObjectId(lua_State* L, int at) {
+            lua_Integer id = luaL_checkinteger(L, at);
+            luaL_argcheck(L, id > 0 && id <= 0x7FFFFFFF, at, "out of range");
+            return (int)id;
+        }
+
+        int WorldPart(lua_State* L) {
+            int id = ObjectId(L, 1);
+            std::string name = luaL_checkstring(L, 2);
+            luaL_argcheck(L, !name.empty() && name.size() <= 32, 2, "a name of 1 to 32 letters");
+            if (No(L, 3)) {
+                lua_pushboolean(L, parts::Return(id, name));
+                return 1;
+            }
+            luaL_checktype(L, 3, LUA_TTABLE);
+            luaL_argcheck(L, lua_rawlen(L, 3) == 6, 3, "a box is six numbers, the low corner and the high one");
+            parts::Cut cut;
+            for (int i = 0; i < 6; i++) {
+                lua_rawgeti(L, 3, i + 1);
+                (i < 3 ? cut.low[i] : cut.high[i - 3]) = Finite(L, -1);
+                lua_pop(L, 1);
+            }
+            for (int i = 0; i < 3; i++) luaL_argcheck(L, cut.low[i] < cut.high[i], 3, "the low corner comes first");
+            if (lua_istable(L, 4)) {
+                std::string axis = Text(L, 4, "axis");
+                cut.radius = Number(L, 4, "radius", 0.0f);
+                if (axis == "x" || axis == "y" || axis == "z") cut.axis = axis[0] - 'x';
+                else if (!axis.empty()) return luaL_error(L, "option 'axis' is \"x\", \"y\" or \"z\"");
+            }
+            lua_pushboolean(L, parts::Take(runtime::Name(L), id, name, cut));
+            return 1;
+        }
+
+        int WorldSolid(lua_State* L) {
+            int id = ObjectId(L, 1);
+            luaL_checktype(L, 2, LUA_TBOOLEAN);
+            const char* failed = parts::Solid(runtime::Name(L), id, lua_toboolean(L, 2) != 0);
+            lua_pushboolean(L, failed == nullptr);
+            if (!failed) return 1;
+            lua_pushstring(L, failed);
+            return 2;
+        }
+
+        int WorldFar(lua_State* L) {
+            const char* failed = parts::Far(runtime::Name(L), ObjectId(L, 1));
+            lua_pushboolean(L, failed == nullptr);
+            if (!failed) return 1;
+            lua_pushstring(L, failed);
+            return 2;
+        }
+
+        int WorldTurn(lua_State* L) {
+            int id = ObjectId(L, 1);
+            std::string name = luaL_checkstring(L, 2);
+            float rotation[4], offset[3] = {0, 0, 0}, length = 0;
+            for (int i = 0; i < 4; i++) {
+                rotation[i] = Finite(L, 3 + i);
+                length += rotation[i] * rotation[i];
+            }
+            if (length < 1e-9f) return luaL_error(L, "world.turn needs a rotation quaternion");
+            for (float& value : rotation) value /= std::sqrt(length);
+            for (int i = 0; i < 3; i++)
+                if (!lua_isnoneornil(L, 7 + i)) offset[i] = Finite(L, 7 + i);
+            lua_pushboolean(L, parts::Turn(id, name, rotation, offset));
+            return 1;
+        }
+
+        int WorldLimb(lua_State* L) {
+            lua_pushboolean(L, parts::Limb(runtime::Name(L), ObjectId(L, 1), luaL_checkstring(L, 2), lua_toboolean(L, 3)));
+            return 1;
+        }
+
+        int WorldWater(lua_State* L) {
+            float level = 0;
+            if (!tools::WaterLevel(level)) return 0;
+            lua_pushnumber(L, level);
+            return 1;
+        }
+
+        int VehicleId(lua_State* L) {
+            int id = 0;
+            if (!vehicles::Driven(id)) return 0;
+            lua_pushinteger(L, id);
+            return 1;
+        }
+
+        int VehicleVelocity(lua_State* L) {
+            float value[3];
+            if (lua_gettop(L) > 0) {
+                for (int i = 0; i < 3; i++) value[i] = Finite(L, i + 1);
+                vehicles::SetVelocity(value);
+            }
+            return PushVector(L, vehicles::Velocity(value), value);
+        }
+
+        int VehicleHeading(lua_State* L) {
+            if (lua_gettop(L) > 0) vehicles::SetHeading(Finite(L, 1));
+            float degrees = 0;
+            if (!vehicles::Heading(degrees)) return 0;
+            lua_pushnumber(L, degrees);
+            return 1;
+        }
+
+        int VehicleView(lua_State* L) {
+            if (lua_gettop(L) > 0) vehicles::SetView(std::clamp(Finite(L, 1), -90.0f, 90.0f));
+            float degrees = 0;
+            if (!vehicles::View(degrees)) return 0;
+            lua_pushnumber(L, degrees);
+            return 1;
+        }
+
+        int VehicleGrounded(lua_State* L) {
+            bool on = false;
+            if (!vehicles::Grounded(on)) return 0;
+            lua_pushboolean(L, on);
+            return 1;
+        }
+
+        int VehicleHold(lua_State* L) {
+            vehicles::Hold(runtime::Name(L), !No(L, 1));
+            return 0;
+        }
+
+        int VehiclePass(lua_State* L) {
+            lua_pushboolean(L, vehicles::Pass(ObjectId(L, 1), !No(L, 2)));
+            return 1;
+        }
+
+        int VehicleLook(lua_State* L) {
+            int id = ObjectId(L, 1);
+            vehicles::Look(runtime::Name(L), id, Flag(L, 2, "hum", true), Flag(L, 2, "thrusters", true), Flag(L, 2, "fades", true));
+            return 0;
+        }
+
+        int VehicleHull(lua_State* L) {
+            int id = ObjectId(L, 1);
+            vehicles::Hull(id, Finite(L, 2), Finite(L, 3), Finite(L, 4));
+            return 0;
+        }
+
+        int PlayerHold(lua_State* L) {
+            lua_pushboolean(L, No(L, 1) ? game::HoldNothing() : game::HoldPickup(ObjectId(L, 1)));
+            return 1;
+        }
+
+        int PlayerRide(lua_State* L) {
+            std::string script = runtime::Name(L);
+            if (No(L, 1)) {
+                if (rider == script) {
+                    game::LeaveRide();
+                    rider.clear();
+                }
+            }
+            else if (!lua_isnoneornil(L, 1)) {
+                int id = ObjectId(L, 1);
+                float place[3];
+                for (int i = 0; i < 3; i++) place[i] = Finite(L, 2 + i);
+                if (game::Ride(id, place, lua_isnoneornil(L, 5) ? 0.0f : Finite(L, 5))) rider = script;
+            }
+            int id = 0;
+            if (!game::Riding(id)) return 0;
+            lua_pushinteger(L, id);
+            return 1;
+        }
+
+        int HudUse(lua_State* L) {
+            if (!lua_isnoneornil(L, 1)) {
+                std::string script = runtime::Name(L);
+                if (No(L, 1)) useHider = script;
+                else if (useHider == script) useHider.clear();
+                game::HideUse(!useHider.empty());
+            }
+            int id = 0;
+            bool affordable = false;
+            if (!game::Use(id, affordable)) return 0;
+            lua_pushinteger(L, id);
+            lua_pushboolean(L, affordable);
+            return 2;
         }
 
         int PlayerHealth(lua_State* L) {
@@ -1132,6 +1326,20 @@ namespace api {
             if (!sound::Valid(file)) return luaL_error(L, "sound '%s' has to be a WAV file in the script folder", file);
             double volume = luaL_optnumber(L, 2, 1);
             lua_pushboolean(L, sound::Play(runtime::Name(L), runtime::Root(L), file, volume >= 0 ? (float)std::min(volume, 1.0) : 0.0f));
+            return 1;
+        }
+
+        int SoundLoop(lua_State* L) {
+            std::string name = luaL_checkstring(L, 1);
+            luaL_argcheck(L, !name.empty() && name.size() <= 64, 1, "a name of 1 to 64 letters");
+            if (lua_isnoneornil(L, 2) || No(L, 2)) {
+                sound::EndLoop(runtime::Name(L), name);
+                return 0;
+            }
+            const char* file = luaL_checkstring(L, 2);
+            if (!sound::Valid(file)) return luaL_error(L, "sound '%s' has to be a WAV file in the script folder", file);
+            float volume = lua_isnoneornil(L, 3) ? 1.0f : Finite(L, 3), pitch = lua_isnoneornil(L, 4) ? 1.0f : Finite(L, 4);
+            lua_pushboolean(L, sound::Loop(runtime::Name(L), runtime::Root(L), name, file, volume, pitch));
             return 1;
         }
 
@@ -2478,14 +2686,18 @@ namespace api {
             {"child", UiChild}, {"follow", UiFollow}, {nullptr, nullptr},
         };
         static const luaL_Reg screen[] = {{"size", ScreenSize}, {"fullscreen", ScreenFullscreen}, {"resolution", ScreenResolution}, {"capture", ScreenCapture}, {nullptr, nullptr}};
-        static const luaL_Reg sound[] = {{"muted", SoundMuted}, {"play", SoundPlay}, {"stop", SoundStop}, {nullptr, nullptr}};
+        static const luaL_Reg sound[] = {{"muted", SoundMuted}, {"play", SoundPlay}, {"loop", SoundLoop}, {"stop", SoundStop}, {nullptr, nullptr}};
         static const luaL_Reg videoLibrary[] = {
             {"show", VideoShow}, {"hide", VideoHide}, {"state", VideoState}, {"time", VideoTime}, {"length", VideoLength},
             {"volume", VideoVolume}, {"pause", VideoPause}, {"supported", VideoSupported}, {nullptr, nullptr},
         };
         static const luaL_Reg input[] = {{"down", InputDown}, {"mouse", InputMouse}, {"locked", InputLocked}, {"block", InputBlock}, {"cursor", InputCursor}, {"wheel", InputWheel}, {"consume", InputConsume}, {"release", InputRelease}, {"binding", InputBinding}, {"rebind", InputRebind}, {"resetbinding", InputResetBinding}, {"keycodes", InputKeyCodes}, {nullptr, nullptr}};
-        static const luaL_Reg player[] = {{"position", PlayerPosition}, {"name", PlayerName}, {"health", PlayerHealth}, {"ammo", PlayerAmmo}, {"vehicle", PlayerVehicle}, {"god", PlayerGod}, {"teleport", PlayerTeleport}, {"shift", PlayerShift}, {"respawn", PlayerRespawn}, {"heading", PlayerHeading}, {"crush", PlayerCrush}, {nullptr, nullptr}};
-        static const luaL_Reg world[] = {{"transform", WorldTransform}, {"place", WorldPlace}, {nullptr, nullptr}};
+        static const luaL_Reg player[] = {{"position", PlayerPosition}, {"name", PlayerName}, {"health", PlayerHealth}, {"ammo", PlayerAmmo}, {"vehicle", PlayerVehicle}, {"god", PlayerGod}, {"teleport", PlayerTeleport}, {"shift", PlayerShift}, {"respawn", PlayerRespawn}, {"heading", PlayerHeading}, {"crush", PlayerCrush}, {"hold", PlayerHold}, {"ride", PlayerRide}, {nullptr, nullptr}};
+        static const luaL_Reg world[] = {{"transform", WorldTransform}, {"place", WorldPlace}, {"part", WorldPart}, {"turn", WorldTurn}, {"solid", WorldSolid}, {"far", WorldFar}, {"limb", WorldLimb}, {"water", WorldWater}, {nullptr, nullptr}};
+        static const luaL_Reg vehicle[] = {
+            {"id", VehicleId}, {"velocity", VehicleVelocity}, {"heading", VehicleHeading}, {"view", VehicleView}, {"grounded", VehicleGrounded},
+            {"hold", VehicleHold}, {"pass", VehiclePass}, {"look", VehicleLook}, {"hull", VehicleHull}, {nullptr, nullptr},
+        };
         static const luaL_Reg build[] = {
             {"limit", BuildLimit}, {"materials", BuildMaterials}, {"muzzle", BuildMuzzle}, {"face", BuildFace}, {"blue", BuildBlue},
             {"grid", BuildGrid}, {"scale", BuildScale}, {"step", BuildStep}, {"speed", BuildSpeed}, {"sliders", BuildSliders},
@@ -2513,7 +2725,7 @@ namespace api {
         static const luaL_Reg chatLibrary[] = {{"lines", ChatLines}, {"input", ChatInput}, {nullptr, nullptr}};
         static const luaL_Reg base64[] = {{"encode", Base64Encode}, {"decode", Base64Decode}, {nullptr, nullptr}};
         static const luaL_Reg server[] = {{"send", ServerSend}, {"file", ServerFile}, {nullptr, nullptr}};
-        static const luaL_Reg hud[] = {{"hide", HudHide}, {"show", HudShow}, {"shown", HudShown}, {"active", HudActive}, {"list", HudList}, {"text", InterfaceText}, {"fill", HudFill}, {"click", InterfaceClick}, {"players", HudPlayers}, {"color", HudColor}, {"texture", HudTexture}, {nullptr, nullptr}};
+        static const luaL_Reg hud[] = {{"hide", HudHide}, {"show", HudShow}, {"shown", HudShown}, {"active", HudActive}, {"list", HudList}, {"text", InterfaceText}, {"fill", HudFill}, {"click", InterfaceClick}, {"players", HudPlayers}, {"use", HudUse}, {"color", HudColor}, {"texture", HudTexture}, {nullptr, nullptr}};
         Library(L, "draw", draw);
         lua_getglobal(L, "draw");
         lua_pushboolean(L, 1);
@@ -2526,6 +2738,7 @@ namespace api {
         Library(L, "input", input);
         Library(L, "player", player);
         Library(L, "world", world);
+        Library(L, "vehicle", vehicle);
         Library(L, "camera", camera);
         Library(L, "server", server);
         Library(L, "hud", hud);
@@ -2577,6 +2790,16 @@ namespace api {
     void Forget(const std::string& script) {
         video::Forget(script);
         sound::Forget(script);
+        vehicles::Forget(script);
+        parts::Forget(script);
+        if (rider == script) {
+            game::LeaveRide();
+            rider.clear();
+        }
+        if (useHider == script) {
+            useHider.clear();
+            game::HideUse(false);
+        }
         windowsOf.erase(script);
         blockers.erase(script);
         ReleaseCursor(script);

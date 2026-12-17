@@ -48,6 +48,7 @@ namespace tools {
     void HoldFog(bool on, bool withDensity, float density);
     bool Water(bool& reflective);
     bool SetWater(bool reflective);
+    bool WaterLevel(float& level);
     bool SetResolution(int width, int height, int mode);
     bool Capture(double superSize, std::string& path);
 

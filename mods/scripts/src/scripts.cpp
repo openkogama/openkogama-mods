@@ -6,9 +6,11 @@
 #include "game.h"
 #include "images.h"
 #include "overhead.h"
+#include "parts.h"
 #include "remote.h"
 #include "render.h"
 #include "runtime.h"
+#include "vehicles.h"
 #include "video.h"
 #include "sound.h"
 #include "chat.h"
@@ -76,7 +78,10 @@ namespace {
             if (message.name == overhead::Channel) overhead::Set(message.data);
             else runtime::Emit("message", {runtime::Arg::Of(message.name), runtime::Arg::Of(message.data)});
         }
+        game::Carry(false);
         runtime::Tick(dt);
+        vehicles::Tick();
+        parts::Tick();
         api::Maintain(dt);
         tools::Apply();
         editor::Tick(dt);
@@ -90,7 +95,9 @@ namespace {
 
     void OnLateFrame(ok_call*, void*) {
         if (!started) return;
+        vehicles::Late();
         game::ApplyPlaced();
+        game::Carry(true);
         api::HoldCursor();
         tools::Apply();
         overhead::Apply();
@@ -99,6 +106,9 @@ namespace {
     void OnLoading(ok_call*, void*) {
         reloading = true;
         game::ForgetPlaced();
+        game::LeaveRide();
+        vehicles::Clear();
+        parts::Clear();
         api::Unblock();
         overhead::Clear();
         video::Hide();
@@ -130,6 +140,8 @@ namespace {
         host = api;
         game::Attach(api);
         overhead::Attach(api);
+        vehicles::Attach(api);
+        parts::Attach(api);
         video::Attach(api);
         sound::Attach(api);
         chat::Attach(api);

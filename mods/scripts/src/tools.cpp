@@ -545,6 +545,13 @@ namespace tools {
         return true;
     }
 
+    bool WaterLevel(float& level) {
+        ok_object manager = Static("MVGameControllerBase", "get_WaterPlaneManager");
+        if (!manager || (api->invoke(manager, "WaterPlaneManager", "get_IsActive", 0, nullptr, "", 'i') & 0xFF) == 0) return false;
+        ok_object value = (ok_object)api->invoke(manager, "WaterPlaneManager", "get_WaterLevel", 0, nullptr, "", 'o');
+        return value && api->unbox(value, &level, sizeof(level));
+    }
+
     bool SetWater(bool reflective) {
         ok_object manager = Static("MVGameControllerBase", "get_WaterPlaneManager");
         ok_object water = manager ? api->field_obj(manager, "WaterPlaneManager", "water") : 0;

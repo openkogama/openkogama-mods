@@ -16,6 +16,7 @@ namespace parts {
         constexpr size_t PartLimit = 32;
         constexpr float Slack = 0.02f;
         constexpr float Tucked = 0.001f;
+        constexpr float Behind = 0.05f;
         const char* const Filter = "UnityEngine.MeshFilter";
         const char* const FilterType = "UnityEngine.MeshFilter, UnityEngine.CoreModule";
         const char* const RendererType = "UnityEngine.MeshRenderer, UnityEngine.CoreModule";
@@ -118,13 +119,26 @@ namespace parts {
             return copy;
         }
 
+        bool Cell(const ok_vec3* corners, float scale, float* cell) {
+            const ok_vec3 &a = corners[0], &b = corners[1], &c = corners[2];
+            const float u[3] = {b.x - a.x, b.y - a.y, b.z - a.z}, v[3] = {c.x - a.x, c.y - a.y, c.z - a.z};
+            const float normal[3] = {u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]};
+            const float length = std::sqrt(normal[0] * normal[0] + normal[1] * normal[1] + normal[2] * normal[2]);
+            if (!(length > 0)) return false;
+            const float middle[3] = {(a.x + b.x + c.x) / 3, (a.y + b.y + c.y) / 3, (a.z + b.z + c.z) / 3};
+            for (int i = 0; i < 3; i++) cell[i] = std::round(middle[i] - normal[i] / length * Behind) * scale;
+            return true;
+        }
+
         bool Inside(const Cut& cut, const ok_vec3* corners, float scale) {
             float middle[3] = {0, 0, 0};
+            if (!Cell(corners, scale, middle)) return false;
+            for (int i = 0; i < 3; i++)
+                if (middle[i] <= cut.low[i] || middle[i] >= cut.high[i]) return false;
             for (int c = 0; c < 3; c++) {
                 const float at[3] = {corners[c].x * scale, corners[c].y * scale, corners[c].z * scale};
                 for (int i = 0; i < 3; i++) {
                     if (at[i] < cut.low[i] - Slack || at[i] > cut.high[i] + Slack) return false;
-                    middle[i] += at[i] / 3;
                 }
             }
             if (cut.axis < 0 || cut.radius <= 0) return true;

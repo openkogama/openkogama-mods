@@ -71,6 +71,8 @@ namespace game {
     int Id(ok_object object);
     bool HoldPickup(int id);
     bool HoldNothing();
+    bool Holstered(bool& away);
+    bool Holster(bool away);
     bool Use(int& id, bool& affordable);
     void HideUse(bool on);
     bool Ride(int id, const float* place, float yaw);

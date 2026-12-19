@@ -1007,6 +1007,13 @@ namespace api {
             return 1;
         }
 
+        int PlayerHolster(lua_State* L) {
+            bool away = false;
+            if (lua_isnoneornil(L, 1) ? !game::Holstered(away) : !game::Holster(away = lua_toboolean(L, 1) != 0)) return 0;
+            lua_pushboolean(L, away);
+            return 1;
+        }
+
         int PlayerRide(lua_State* L) {
             std::string script = runtime::Name(L);
             if (No(L, 1)) {
@@ -2692,7 +2699,7 @@ namespace api {
             {"volume", VideoVolume}, {"pause", VideoPause}, {"supported", VideoSupported}, {nullptr, nullptr},
         };
         static const luaL_Reg input[] = {{"down", InputDown}, {"mouse", InputMouse}, {"locked", InputLocked}, {"block", InputBlock}, {"cursor", InputCursor}, {"wheel", InputWheel}, {"consume", InputConsume}, {"release", InputRelease}, {"binding", InputBinding}, {"rebind", InputRebind}, {"resetbinding", InputResetBinding}, {"keycodes", InputKeyCodes}, {nullptr, nullptr}};
-        static const luaL_Reg player[] = {{"position", PlayerPosition}, {"name", PlayerName}, {"health", PlayerHealth}, {"ammo", PlayerAmmo}, {"vehicle", PlayerVehicle}, {"god", PlayerGod}, {"teleport", PlayerTeleport}, {"shift", PlayerShift}, {"respawn", PlayerRespawn}, {"heading", PlayerHeading}, {"crush", PlayerCrush}, {"hold", PlayerHold}, {"ride", PlayerRide}, {nullptr, nullptr}};
+        static const luaL_Reg player[] = {{"position", PlayerPosition}, {"name", PlayerName}, {"health", PlayerHealth}, {"ammo", PlayerAmmo}, {"vehicle", PlayerVehicle}, {"god", PlayerGod}, {"teleport", PlayerTeleport}, {"shift", PlayerShift}, {"respawn", PlayerRespawn}, {"heading", PlayerHeading}, {"crush", PlayerCrush}, {"hold", PlayerHold}, {"holster", PlayerHolster}, {"ride", PlayerRide}, {nullptr, nullptr}};
         static const luaL_Reg world[] = {{"transform", WorldTransform}, {"place", WorldPlace}, {"part", WorldPart}, {"turn", WorldTurn}, {"solid", WorldSolid}, {"far", WorldFar}, {"limb", WorldLimb}, {"water", WorldWater}, {nullptr, nullptr}};
         static const luaL_Reg vehicle[] = {
             {"id", VehicleId}, {"velocity", VehicleVelocity}, {"heading", VehicleHeading}, {"view", VehicleView}, {"grounded", VehicleGrounded},

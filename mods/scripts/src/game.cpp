@@ -786,6 +786,21 @@ namespace game {
         return true;
     }
 
+    bool Holstered(bool& away) {
+        ok_object owner = api && Hands() ? Call(LocalAvatar(), "MVAvatarLocal", "get_PickupOwner") : 0;
+        ok_object item = Alive(owner) ? api->field_obj(owner, "MVPickupOwner", "currentItem") : 0;
+        if (!Alive(item) || (api->invoke(item, "PickupItem", "get_CanHolster", 0, nullptr, "", 'i') & 0xFF) == 0) return false;
+        away = (api->invoke(item, "PickupItem", "get_IsHolstered", 0, nullptr, "", 'i') & 0xFF) != 0;
+        return true;
+    }
+
+    bool Holster(bool away) {
+        bool now = false;
+        if (!Holstered(now)) return false;
+        if (now != away) api->invoke(Hands(), "AvatarEquipable", away ? "Holster" : "Unholster", 0, nullptr, "", 'v');
+        return true;
+    }
+
     namespace {
         bool hidingUse = false;
         float useScale[3] = {1, 1, 1};

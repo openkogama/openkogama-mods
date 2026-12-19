@@ -23,6 +23,7 @@ assert(not pcall(vehicle.velocity, 1, 2) and not pcall(vehicle.heading, 0 / 0) a
 assert(world.part(5, "wheel", { 0, 0, 0, 1, 1, 1 }, { axis = "z", radius = 1 }) == false and world.part(5, "wheel", false) == false)
 assert(not pcall(world.part, 5, "wheel", { 1, 0, 0, 0, 1, 1 }) and not pcall(world.part, 5, "", { 0, 0, 0, 1, 1, 1 }) and not pcall(world.part, 5, "wheel", { 0, 0, 0 }))
 assert(world.turn(5, "wheel", 0, 0, 0, 1) == false and not pcall(world.turn, 5, "wheel", 0, 0, 0, 0) and world.limb(5, "LLowLeg", false) == false)
+assert(player.holster() == nil and player.holster(true) == nil and player.holster(false) == nil)
 assert(player.hold(5) == false and player.hold(false) == false and player.ride() == nil and player.ride(5, 0, 0, 0) == nil and player.ride(false) == nil)
 assert(not pcall(player.ride, 5, 0) and hud.use() == nil and hud.use(false) == nil and hud.use(true) == nil)
 assert(sound.loop("engine") == nil and not pcall(sound.loop, "engine", "../engine.wav") and not pcall(sound.loop, "", "engine.wav"))
